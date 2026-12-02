@@ -319,6 +319,10 @@ img { display: block; max-width: 100%; }
 .auth-card > .muted { margin: 0 0 1px; font-size: 11px; }
 .auth-card label { gap: 7px; }
 .auth-card input { min-height: 45px; font-size: 12px; }
+.password-input-wrap { position: relative; }
+.password-input-wrap input { padding-right: 47px; }
+.password-toggle { position: absolute; top: 50%; right: 6px; display: grid; width: 34px; height: 34px; place-items: center; padding: 0; color: #999aa5; border: 0; border-radius: 8px; background: transparent; cursor: pointer; transform: translateY(-50%); }
+.password-toggle:hover { color: #e7e2f4; background: rgba(255,255,255,.06); }
 .auth-switch { margin: 0; color: #9b9ca5; text-align: center; font-size: 10px; }
 .auth-switch a { margin-left: 3px; color: #c4b5fd; font-weight: 700; }
 .auth-terms { margin: -5px 0 0; color: #70727c; text-align: center; font-size: 9px; line-height: 1.55; }

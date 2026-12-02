@@ -127,6 +127,8 @@ function Icon({ name, size = 20 }) {
     close: <><path d="m6 6 12 12M18 6 6 18" /></>,
     check: <path d="m5 12 4 4L19 6" />,
     logout: <><path d="M10 17l5-5-5-5M15 12H3" /><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7" /></>,
+    eye: <><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></>,
+    eyeOff: <><path d="m3 3 18 18" /><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" /><path d="M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a15.7 15.7 0 0 1-3.1 3.9" /><path d="M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7a10.7 10.7 0 0 0 4.1-.8" /></>,
   };
   return (
     <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -480,6 +482,7 @@ function AuthPage({ mode, config, onSignedIn }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   function update(key, value) { setForm((current) => ({ ...current, [key]: value })); }
 
@@ -528,7 +531,7 @@ function AuthPage({ mode, config, onSignedIn }) {
           <p className="muted">{isSignup ? 'It starts with the songs you love.' : 'Your people and their songs are waiting.'}</p>
           {isSignup && <label>Username<input value={form.username} onChange={(e) => update('username', e.target.value)} autoComplete="username" minLength={3} maxLength={24} pattern="[A-Za-z0-9_]+" placeholder="yourmusicname" required /></label>}
           <label>Email address<input type="email" value={form.email} onChange={(e) => update('email', e.target.value)} autoComplete="email" placeholder="you@example.com" required /></label>
-          <label>Password<input type="password" value={form.password} onChange={(e) => update('password', e.target.value)} autoComplete={isSignup ? 'new-password' : 'current-password'} minLength={8} placeholder="At least 8 characters" required /></label>
+          <label>Password<div className="password-input-wrap"><input id="auth-password" type={showPassword ? 'text' : 'password'} value={form.password} onChange={(e) => update('password', e.target.value)} autoComplete={isSignup ? 'new-password' : 'current-password'} minLength={8} placeholder="At least 8 characters" required /><button type="button" className="password-toggle" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword} aria-controls="auth-password"><Icon name={showPassword ? 'eyeOff' : 'eye'} size={18} /></button></div></label>
           {error && <div className="form-error" role="alert">{error}</div>}
           {message && <div className="form-success" role="status">{message}</div>}
           {!config?.supabaseConfigured && <div className="form-hint">Authentication needs Supabase configuration. Add <code>SUPABASE_ANON_KEY</code> to <code>.env</code>, then restart the app.</div>}
