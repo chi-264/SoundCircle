@@ -406,7 +406,7 @@ app.get('/api/profiles/:username', async (req, res, next) => {
     const username = String(req.params.username || '');
     if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) throw new HttpError(400, 'Invalid username.');
     const query = new URLSearchParams({ select: 'id,username,avatar_url,bio,created_at', username: `eq.${username}`, limit: '1' });
-    const rows = await supabaseRequest(`/rest/v1/profiles?${query}`, { token: bearerToken(req) });
+    const rows = await supabaseRequest(`/rest/v1/profiles?${query}`);
     if (!rows?.[0]) throw new HttpError(404, 'Profile not found.');
     const recommendationsQuery = new URLSearchParams({
       select: recommendationSelect(),
@@ -414,7 +414,7 @@ app.get('/api/profiles/:username', async (req, res, next) => {
       order: 'created_at.desc',
       limit: '30',
     });
-    const recommendations = await supabaseRequest(`/rest/v1/recommendations?${recommendationsQuery}`, { token: bearerToken(req) });
+    const recommendations = await supabaseRequest(`/rest/v1/recommendations?${recommendationsQuery}`);
     res.json({
       profile: rows[0],
       recommendations: (recommendations || []).map((row) => mapRecommendation(row, null)),

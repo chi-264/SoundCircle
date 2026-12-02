@@ -841,11 +841,11 @@ function ProfilePage({ config, session, profile, onProfileChange, notify }) {
   useEffect(() => {
     if (!profile?.username || !config?.supabaseConfigured) { setState('empty'); return; }
     let active = true;
-    api(`/api/profiles/${encodeURIComponent(profile.username)}`, { session })
+    api(`/api/profiles/${encodeURIComponent(profile.username)}`)
       .then((data) => { if (active) { setRecommendations(data.recommendations); setState('ready'); } })
       .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
     return () => { active = false; };
-  }, [profile?.username, session, config]);
+  }, [profile?.username, config]);
 
   async function saveProfile(event) {
     event.preventDefault();
@@ -878,18 +878,18 @@ function ProfilePage({ config, session, profile, onProfileChange, notify }) {
   );
 }
 
-function PublicProfilePage({ username, config, session }) {
+function PublicProfilePage({ username, config }) {
   const [data, setData] = useState(null);
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
   useEffect(() => {
     if (!config?.supabaseConfigured) { setState('preview'); return; }
     let active = true;
-    api(`/api/profiles/${encodeURIComponent(username)}`, { session })
+    api(`/api/profiles/${encodeURIComponent(username)}`)
       .then((response) => { if (active) { setData(response); setState('ready'); } })
       .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
     return () => { active = false; };
-  }, [username, config, session]);
+  }, [username, config]);
   const sample = previewPosts.find((post) => post.author.username.toLowerCase() === username.toLowerCase());
   if (state === 'preview' && sample) {
     return <><ConfigNotice config={config} /><SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${sample.author.username}`} description="A music lover sharing songs with the community." /> <RecommendationCard post={{ ...sample, preview: true }} /></>;
