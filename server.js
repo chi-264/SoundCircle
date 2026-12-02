@@ -1,0 +1,484 @@
+import 'dotenv/config';
+import express from 'express';
+import { createServer as createViteServer } from 'vite';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const app = express();
+const port = Number(process.env.PORT || 3000);
+const root = path.dirname(fileURLToPath(import.meta.url));
+const isProduction = process.env.NODE_ENV === 'production';
+const supabaseUrl = process.env.SUPABASE_URL?.replace(/\/+$/, '');
+const supabaseKey = process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY;
+const supabaseConfigured = Boolean(supabaseUrl && supabaseKey);
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+app.disable('x-powered-by');
+app.use(express.json({ limit: '32kb' }));
+
+function requireSupabase() {
+  if (!supabaseConfigured) {
+    throw new HttpError(503, 'Supabase is not configured. Add SUPABASE_URL and SUPABASE_ANON_KEY to .env.');
+  }
+}
+
+function bearerToken(req) {
+  const header = req.get('authorization') || '';
+  return header.startsWith('Bearer ') ? header.slice(7) : '';
+}
+
+function validateUuid(value) {
+  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value)) {
+    throw new HttpError(400, 'Invalid identifier.');
+  }
+}
+
+async function readResponse(response) {
+  const text = await response.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { message: text };
+  }
+}
+
+async function supabaseRequest(resource, { method = 'GET', token, body, prefer } = {}) {
+  requireSupabase();
+  const headers = {
+    apikey: supabaseKey,
+    authorization: `Bearer ${token || supabaseKey}`,
+    accept: 'application/json',
+  };
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (prefer) headers.prefer = prefer;
+
+  const response = await fetch(`${supabaseUrl}${resource}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await readResponse(response);
+  if (!response.ok) {
+    throw new HttpError(response.status, data?.msg || data?.message || data?.error_description || 'Supabase request failed.');
+  }
+  return data;
+}
+
+async function authRequest(resource, { method = 'GET', token, body } = {}) {
+  requireSupabase();
+  const headers = { apikey: supabaseKey, accept: 'application/json' };
+  if (token) headers.authorization = `Bearer ${token}`;
+  if (body !== undefined) headers['content-type'] = 'application/json';
+
+  const response = await fetch(`${supabaseUrl}/auth/v1/${resource}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await readResponse(response);
+  if (!response.ok) {
+    throw new HttpError(response.status, data?.msg || data?.message || data?.error_description || 'Authentication request failed.');
+  }
+  return data;
+}
+
+async function authenticatedUser(req) {
+  const token = bearerToken(req);
+  if (!token) throw new HttpError(401, 'Please sign in to continue.');
+  const user = await authRequest('user', { token });
+  return { token, user };
+}
+
+async function profileFor(user, token) {
+  const query = new URLSearchParams({ select: 'id,username,avatar_url,bio,created_at', id: `eq.${user.id}`, limit: '1' });
+  const rows = await supabaseRequest(`/rest/v1/profiles?${query}`, { token });
+  if (rows?.[0]) return rows[0];
+
+  const metadataUsername = user.user_metadata?.username || user.email?.split('@')[0] || 'listener';
+  const inserted = await supabaseRequest('/rest/v1/profiles?on_conflict=id', {
+    method: 'POST',
+    token,
+    prefer: 'resolution=merge-duplicates,return=representation',
+    body: { id: user.id, username: metadataUsername },
+  });
+  if (!inserted?.[0]) throw new HttpError(500, 'Could not load your profile.');
+  return inserted[0];
+}
+
+function mapRecommendation(row, currentUserId) {
+  const likes = row.likes || [];
+  const comments = row.comments || [];
+  return {
+    id: row.id,
+    explanation: row.explanation,
+    createdAt: row.created_at,
+    author: row.profiles || { username: 'listener' },
+    song: row.songs,
+    likesCount: likes.length,
+    commentsCount: comments.length,
+    liked: Boolean(currentUserId && likes.some((like) => like.user_id === currentUserId)),
+  };
+}
+
+function recommendationSelect() {
+  return 'id,user_id,song_id,explanation,created_at,profiles(username,avatar_url),songs(id,title,artist,album,release_date,artwork_url),likes(user_id),comments(id)';
+}
+
+async function lookupItunesSong(providerId) {
+  const query = new URLSearchParams({ id: providerId, entity: 'song' });
+  let response;
+  try {
+    response = await fetch(`https://itunes.apple.com/lookup?${query}`);
+  } catch {
+    throw new HttpError(502, 'The music catalog is temporarily unavailable. Please try again.');
+  }
+  const data = await readResponse(response);
+  if (!response.ok || !Array.isArray(data?.results)) {
+    throw new HttpError(502, 'The selected song could not be verified with the music catalog.');
+  }
+  const track = data.results.find((item) => item.wrapperType === 'track' && item.kind === 'song' && String(item.trackId) === providerId);
+  if (!track?.trackName) throw new HttpError(400, 'That song is no longer available in the catalog. Search again to choose a current result.');
+  return {
+    provider: 'itunes',
+    provider_id: providerId,
+    title: track.trackName,
+    artist: track.artistName || null,
+    album: track.collectionName || null,
+    release_date: track.releaseDate ? track.releaseDate.slice(0, 10) : null,
+    artwork_url: track.artworkUrl100 ? track.artworkUrl100.replace('100x100bb', '300x300bb') : null,
+  };
+}
+
+app.get('/api/config', (_req, res) => {
+  res.json({ supabaseConfigured, musicSearchAvailable: true });
+});
+
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok', supabaseConfigured });
+});
+
+app.post('/api/auth/signup', async (req, res, next) => {
+  try {
+    const { email, password, username } = req.body || {};
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || '')) throw new HttpError(400, 'Enter a valid email address.');
+    if (typeof password !== 'string' || password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
+    if (typeof username !== 'string' || !/^[a-zA-Z0-9_]{3,24}$/.test(username)) {
+      throw new HttpError(400, 'Username must be 3–24 letters, numbers, or underscores.');
+    }
+
+    const data = await authRequest('signup', { method: 'POST', body: { email, password, data: { username } } });
+    res.status(201).json({
+      user: data.user,
+      session: data.access_token ? data : null,
+      confirmationRequired: !data.access_token,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/auth/login', async (req, res, next) => {
+  try {
+    const { email, password } = req.body || {};
+    if (!email || !password) throw new HttpError(400, 'Enter your email and password.');
+    const data = await authRequest('token?grant_type=password', { method: 'POST', body: { email, password } });
+    res.json(data);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/auth/logout', async (req, res, next) => {
+  try {
+    const { token } = await authenticatedUser(req);
+    await authRequest('logout', { method: 'POST', token });
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/auth/me', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    const profile = await profileFor(user, token);
+    res.json({ user: { id: user.id, email: user.email }, profile });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/music/search', async (req, res, next) => {
+  try {
+    const term = String(req.query.q || '').trim();
+    if (term.length < 2) throw new HttpError(400, 'Enter at least 2 characters to search.');
+    if (term.length > 100) throw new HttpError(400, 'Search must be 100 characters or fewer.');
+
+    const query = new URLSearchParams({ term, entity: 'song', limit: '20', media: 'music' });
+    let response;
+    try {
+      response = await fetch(`https://itunes.apple.com/search?${query}`);
+    } catch {
+      throw new HttpError(502, 'The music catalog is temporarily unavailable. Please try again.');
+    }
+    const data = await readResponse(response);
+    if (!response.ok || !Array.isArray(data?.results)) {
+      throw new HttpError(502, 'The music catalog is temporarily unavailable. Please try again.');
+    }
+    const songs = data.results
+      .filter((item) => item.wrapperType === 'track' && item.kind === 'song' && item.trackId && item.trackName)
+      .map((item) => ({
+        provider: 'itunes',
+        providerId: String(item.trackId),
+        title: item.trackName,
+        artist: item.artistName || '',
+        album: item.collectionName || '',
+        artworkUrl: (item.artworkUrl100 || '').replace('100x100bb', '300x300bb'),
+        releaseDate: item.releaseDate ? item.releaseDate.slice(0, 10) : null,
+        genre: item.primaryGenreName || '',
+      }));
+    res.json({ songs });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/recommendations', async (req, res, next) => {
+  try {
+    let currentUserId = null;
+    const token = bearerToken(req);
+    if (token) currentUserId = (await authRequest('user', { token })).id;
+    const query = new URLSearchParams({
+      select: recommendationSelect(),
+      order: 'created_at.desc',
+      limit: '30',
+    });
+    const rows = await supabaseRequest(`/rest/v1/recommendations?${query}`, { token });
+    res.json({ recommendations: (rows || []).map((row) => mapRecommendation(row, currentUserId)) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/recommendations/:id', async (req, res, next) => {
+  try {
+    validateUuid(req.params.id);
+    let currentUserId = null;
+    const token = bearerToken(req);
+    if (token) currentUserId = (await authRequest('user', { token })).id;
+    const query = new URLSearchParams({
+      select: recommendationSelect(),
+      id: `eq.${req.params.id}`,
+      limit: '1',
+    });
+    const rows = await supabaseRequest(`/rest/v1/recommendations?${query}`, { token });
+    if (!rows?.[0]) throw new HttpError(404, 'Recommendation not found.');
+    res.json({ recommendation: mapRecommendation(rows[0], currentUserId) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/recommendations', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    const { song, explanation } = req.body || {};
+    if (!song || song.provider !== 'itunes' || !/^\d+$/.test(String(song.providerId || ''))) {
+      throw new HttpError(400, 'Select a song from the music search results.');
+    }
+    if (typeof explanation !== 'string' || explanation.trim().length < 8 || explanation.length > 1000) {
+      throw new HttpError(400, 'Add a personal explanation between 8 and 1,000 characters.');
+    }
+    const verifiedSong = await lookupItunesSong(String(song.providerId));
+
+    const songQuery = new URLSearchParams({
+      select: 'id',
+      provider: 'eq.itunes',
+      provider_id: `eq.${song.providerId}`,
+      limit: '1',
+    });
+    let catalogSong = (await supabaseRequest(`/rest/v1/songs?${songQuery}`, { token }))?.[0];
+    if (!catalogSong) {
+      try {
+        const insertedSongs = await supabaseRequest('/rest/v1/songs', {
+          method: 'POST',
+          token,
+          prefer: 'return=representation',
+          body: {
+            ...verifiedSong,
+          },
+        });
+        catalogSong = insertedSongs?.[0];
+      } catch (insertError) {
+        if (insertError.status !== 409) throw insertError;
+        catalogSong = (await supabaseRequest(`/rest/v1/songs?${songQuery}`, { token }))?.[0];
+      }
+    }
+    if (!catalogSong?.id) throw new HttpError(500, 'The selected song could not be saved to the catalog.');
+
+    const recommendations = await supabaseRequest('/rest/v1/recommendations', {
+      method: 'POST',
+      token,
+      prefer: 'return=representation',
+      body: { user_id: user.id, song_id: catalogSong.id, explanation: explanation.trim() },
+    });
+    if (!recommendations?.[0]) throw new HttpError(500, 'The recommendation could not be published.');
+    res.status(201).json({ id: recommendations[0].id });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/recommendations/:id/like', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    validateUuid(req.params.id);
+    await supabaseRequest('/rest/v1/likes?on_conflict=user_id,recommendation_id', {
+      method: 'POST',
+      token,
+      prefer: 'resolution=ignore-duplicates,return=minimal',
+      body: { user_id: user.id, recommendation_id: req.params.id },
+    });
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete('/api/recommendations/:id/like', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    validateUuid(req.params.id);
+    const query = new URLSearchParams({
+      user_id: `eq.${user.id}`,
+      recommendation_id: `eq.${req.params.id}`,
+    });
+    await supabaseRequest(`/rest/v1/likes?${query}`, { method: 'DELETE', token });
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/recommendations/:id/comments', async (req, res, next) => {
+  try {
+    validateUuid(req.params.id);
+    const query = new URLSearchParams({
+      select: 'id,content,created_at,profiles(username,avatar_url)',
+      recommendation_id: `eq.${req.params.id}`,
+      order: 'created_at.asc',
+    });
+    const comments = await supabaseRequest(`/rest/v1/comments?${query}`, { token: bearerToken(req) });
+    res.json({ comments: comments || [] });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/recommendations/:id/comments', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    validateUuid(req.params.id);
+    const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
+    if (content.length < 1 || content.length > 500) throw new HttpError(400, 'Comments must be between 1 and 500 characters.');
+    const rows = await supabaseRequest('/rest/v1/comments', {
+      method: 'POST',
+      token,
+      prefer: 'return=representation',
+      body: { user_id: user.id, recommendation_id: req.params.id, content },
+    });
+    res.status(201).json({ comment: rows?.[0] });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/profiles/:username', async (req, res, next) => {
+  try {
+    const username = String(req.params.username || '');
+    if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) throw new HttpError(400, 'Invalid username.');
+    const query = new URLSearchParams({ select: 'id,username,avatar_url,bio,created_at', username: `eq.${username}`, limit: '1' });
+    const rows = await supabaseRequest(`/rest/v1/profiles?${query}`, { token: bearerToken(req) });
+    if (!rows?.[0]) throw new HttpError(404, 'Profile not found.');
+    const recommendationsQuery = new URLSearchParams({
+      select: recommendationSelect(),
+      user_id: `eq.${rows[0].id}`,
+      order: 'created_at.desc',
+      limit: '30',
+    });
+    const recommendations = await supabaseRequest(`/rest/v1/recommendations?${recommendationsQuery}`, { token: bearerToken(req) });
+    res.json({
+      profile: rows[0],
+      recommendations: (recommendations || []).map((row) => mapRecommendation(row, null)),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put('/api/profile', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    const { username, bio, avatarUrl } = req.body || {};
+    if (!/^[a-zA-Z0-9_]{3,24}$/.test(username || '')) throw new HttpError(400, 'Username must be 3–24 letters, numbers, or underscores.');
+    if (typeof bio !== 'string' || bio.length > 160) throw new HttpError(400, 'Bio must be 160 characters or fewer.');
+    if (avatarUrl && (typeof avatarUrl !== 'string' || !/^https:\/\//i.test(avatarUrl))) {
+      throw new HttpError(400, 'Profile picture URL must use HTTPS.');
+    }
+    const rows = await supabaseRequest(`/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}`, {
+      method: 'PATCH',
+      token,
+      prefer: 'return=representation',
+      body: { username: username.toLowerCase(), bio: bio.trim(), avatar_url: avatarUrl || null, updated_at: new Date().toISOString() },
+    });
+    if (!rows?.[0]) throw new HttpError(500, 'Your profile could not be updated.');
+    res.json({ profile: rows[0] });
+  } catch (error) {
+    next(error);
+  }
+});
+
+if (isProduction) {
+  app.use(express.static(path.join(root, 'dist')));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+    res.sendFile(path.join(root, 'dist', 'index.html'));
+  });
+} else {
+  const vite = await createViteServer({
+    root,
+    appType: 'custom',
+    server: { middlewareMode: true },
+  });
+  app.use(vite.middlewares);
+  app.use(async (req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+    try {
+      const template = await vite.transformIndexHtml(req.originalUrl, await readFile(path.join(root, 'index.html'), 'utf8'));
+      res.status(200).setHeader('content-type', 'text/html').end(template);
+    } catch (error) {
+      vite.ssrFixStacktrace(error);
+      next(error);
+    }
+  });
+}
+
+app.use((error, _req, res, _next) => {
+  if (error instanceof HttpError) {
+    return res.status(error.status).json({ error: error.message });
+  }
+  console.error('Request failed:', error.message);
+  return res.status(500).json({ error: 'Something went wrong. Please try again.' });
+});
+
+app.listen(port, '0.0.0.0', () => {
+  console.log(`SoundCircle listening on http://localhost:${port}`);
+});

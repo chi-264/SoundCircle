@@ -1,0 +1,899 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import './styles.css';
+
+const SESSION_KEY = 'soundcircle.session';
+
+const previewPosts = [
+  {
+    id: 'preview-space-song',
+    createdAt: new Date(Date.now() - 18 * 60 * 1000).toISOString(),
+    author: { username: 'marisounds', avatar_url: '' },
+    song: {
+      title: 'Space Song',
+      artist: 'Beach House',
+      album: 'Depression Cherry',
+      release_date: '2015-08-28',
+      artwork_url: 'https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/09/e0/d5/09e0d559-0682-f0f0-5e0c-3cd11e3114fd/beachhouse_depressioncherry_2400_300.jpg/300x300bb.jpg',
+    },
+    explanation: 'I love the dreamy atmosphere of this song. The instrumentals and vocals make it perfect for late-night listening.',
+    likesCount: 284,
+    commentsCount: 32,
+  },
+  {
+    id: 'preview-japanese-denim',
+    createdAt: new Date(Date.now() - 42 * 60 * 1000).toISOString(),
+    author: { username: 'juniperfm', avatar_url: '' },
+    song: {
+      title: 'Japanese Denim',
+      artist: 'Daniel Caesar',
+      album: "Pilgrim's Paradise",
+      release_date: '2016-04-04',
+      artwork_url: 'https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/5b/30/8b/5b308b9e-2697-9b38-2586-f3be37cacf80/artwork.jpg/300x300bb.jpg',
+    },
+    explanation: 'A song that feels like the first warm day of spring. Soft, intimate, and incredibly honest.',
+    likesCount: 156,
+    commentsCount: 18,
+  },
+  {
+    id: 'preview-from-the-start',
+    createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    author: { username: 'noahlistens', avatar_url: '' },
+    song: {
+      title: 'From the Start',
+      artist: 'Laufey',
+      album: 'Bewitched',
+      release_date: '2023-05-11',
+      artwork_url: 'https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/8b/8b/20/8b8b2083-c8a3-a1a6-1f9e-a4da5bf45d5d/197188679637.jpg/300x300bb.jpg',
+    },
+    explanation: 'Bossa nova rhythm, timeless lyrics, and Laufey at her most charming. It brightens any ordinary morning.',
+    likesCount: 199,
+    commentsCount: 24,
+  },
+  {
+    id: 'preview-pass-the-dutchie',
+    createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+    author: { username: 'goldenhour', avatar_url: '' },
+    song: {
+      title: 'Pass the Dutchie',
+      artist: 'Musical Youth',
+      album: 'The Youth of Today',
+      release_date: '1982-01-01',
+      artwork_url: 'https://is1-ssl.mzstatic.com/image/thumb/Music122/v4/99/be/51/99be51d9-08c1-2a51-b298-813cb644e8c8/16UMGIM70815.rgb.jpg/300x300bb.jpg',
+    },
+    explanation: 'Pure joy in a track. Put this on and every room gets a little more fun.',
+    likesCount: 92,
+    commentsCount: 11,
+  },
+];
+
+function readSession() {
+  try {
+    return JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+  } catch {
+    return null;
+  }
+}
+
+async function api(path, { session, method = 'GET', body } = {}) {
+  const headers = { accept: 'application/json' };
+  if (session?.access_token) headers.authorization = `Bearer ${session.access_token}`;
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (response.status === 204) return null;
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.error || 'Something went wrong. Please try again.');
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+function navigate(path) {
+  window.history.pushState({}, '', path);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  window.scrollTo({ top: 0, behavior: 'auto' });
+}
+
+function Link({ to, children, className = '', ...props }) {
+  return (
+    <a
+      href={to}
+      className={className}
+      onClick={(event) => {
+        if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && !to.includes('#')) {
+          event.preventDefault();
+          navigate(to);
+        }
+      }}
+      {...props}
+    >
+      {children}
+    </a>
+  );
+}
+
+function Icon({ name, size = 20 }) {
+  const paths = {
+    home: <><path d="m3 10 9-7 9 7" /><path d="M5 9v11h14V9M9 20v-6h6v6" /></>,
+    search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 5 5" /></>,
+    plus: <><path d="M12 5v14M5 12h14" /></>,
+    user: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
+    heart: <path d="M20.8 8.7c0 4.1-8.8 10.3-8.8 10.3S3.2 12.8 3.2 8.7A4.4 4.4 0 0 1 12 6.3a4.4 4.4 0 0 1 8.8 2.4Z" />,
+    message: <><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-6.5A7.5 7.5 0 1 1 20 11.5Z" /></>,
+    arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
+    music: <><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></>,
+    close: <><path d="m6 6 12 12M18 6 6 18" /></>,
+    check: <path d="m5 12 4 4L19 6" />,
+    logout: <><path d="M10 17l5-5-5-5M15 12H3" /><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7" /></>,
+  };
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      {paths[name] || paths.music}
+    </svg>
+  );
+}
+
+function Avatar({ profile, size = 'normal' }) {
+  const [failed, setFailed] = useState(false);
+  const username = profile?.username || 'listener';
+  useEffect(() => setFailed(false), [profile?.avatar_url]);
+  if (profile?.avatar_url && !failed) {
+    return <img className={`avatar avatar-${size}`} src={profile.avatar_url} alt="" onError={() => setFailed(true)} />;
+  }
+  return <span className={`avatar avatar-${size} avatar-fallback`} aria-hidden="true">{username.slice(0, 1).toUpperCase()}</span>;
+}
+
+function Artwork({ src, alt, className = '' }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  if (src && !failed) {
+    return <img className={className} src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />;
+  }
+  return <div className={`${className} artwork-placeholder`} role="img" aria-label={alt || 'Song artwork unavailable'}><Icon name="music" size={28} /></div>;
+}
+
+function relativeTime(value) {
+  const minutes = Math.max(1, Math.floor((Date.now() - new Date(value).getTime()) / 60000));
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
+
+function previewFor(id) {
+  return previewPosts.find((post) => post.id === id);
+}
+
+function App() {
+  const [route, setRoute] = useState(`${window.location.pathname}${window.location.search}`);
+  const [config, setConfig] = useState(null);
+  const [session, setSession] = useState(readSession);
+  const [profile, setProfile] = useState(null);
+  const [globalNotice, setGlobalNotice] = useState('');
+
+  useEffect(() => {
+    const updateRoute = () => setRoute(`${window.location.pathname}${window.location.search}`);
+    window.addEventListener('popstate', updateRoute);
+    return () => window.removeEventListener('popstate', updateRoute);
+  }, []);
+
+  useEffect(() => {
+    api('/api/config')
+      .then(setConfig)
+      .catch((error) => setConfig({ supabaseConfigured: false, configError: error.message }));
+  }, []);
+
+  useEffect(() => {
+    if (!session?.access_token) {
+      setProfile(null);
+      return;
+    }
+    api('/api/auth/me', { session })
+      .then((data) => setProfile(data.profile))
+      .catch((error) => {
+        if (error.status === 401) {
+          localStorage.removeItem(SESSION_KEY);
+          setSession(null);
+          setProfile(null);
+        }
+        setGlobalNotice(error.message);
+      });
+  }, [session]);
+
+  const notify = useCallback((message) => {
+    setGlobalNotice(message);
+    window.clearTimeout(notify.timeout);
+    notify.timeout = window.setTimeout(() => setGlobalNotice(''), 4500);
+  }, []);
+
+  const signedIn = useCallback((nextSession, nextProfile) => {
+    if (nextSession?.access_token) localStorage.setItem(SESSION_KEY, JSON.stringify(nextSession));
+    setSession(nextSession?.access_token ? nextSession : null);
+    if (nextProfile) setProfile(nextProfile);
+    setGlobalNotice('');
+  }, []);
+
+  const signedOut = useCallback(async () => {
+    try {
+      if (session?.access_token) await api('/api/auth/logout', { method: 'POST', session });
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      localStorage.removeItem(SESSION_KEY);
+      setSession(null);
+      setProfile(null);
+      navigate('/home');
+    }
+  }, [session, notify]);
+
+  const [pathname, search] = route.split('?');
+  const params = new URLSearchParams(search || '');
+  const pageProps = { config, session, profile, notify, onSignedIn: signedIn, onProfileChange: setProfile };
+  let page;
+
+  if (pathname === '/login' || pathname === '/signup') {
+    page = <AuthPage mode={pathname.slice(1)} {...pageProps} />;
+  } else if (pathname === '/') {
+    page = <LandingPage config={config} />;
+  } else if (pathname === '/search') {
+    page = <SearchPage initialQuery={params.get('q') || ''} {...pageProps} />;
+  } else if (pathname === '/create') {
+    page = <CreatePage {...pageProps} />;
+  } else if (pathname === '/profile') {
+    page = <ProfilePage {...pageProps} />;
+  } else if (pathname.startsWith('/users/')) {
+    page = <PublicProfilePage username={decodeURIComponent(pathname.slice('/users/'.length))} {...pageProps} />;
+  } else if (pathname.startsWith('/song/')) {
+    page = <SongDetailPage id={decodeURIComponent(pathname.slice('/song/'.length))} {...pageProps} />;
+  } else {
+    page = <CommunityPage {...pageProps} />;
+  }
+
+  const standalone = pathname === '/' || pathname === '/login' || pathname === '/signup';
+  return (
+    <>
+      {standalone ? page : (
+        <AppShell profile={profile} session={session} onLogout={signedOut} onNotify={notify}>
+          {page}
+        </AppShell>
+      )}
+      {globalNotice && <div className="toast" role="status">{globalNotice}</div>}
+    </>
+  );
+}
+
+function AppShell({ children, profile, session, onLogout, onNotify }) {
+  const [searchText, setSearchText] = useState('');
+  function search(event) {
+    event.preventDefault();
+    const value = searchText.trim();
+    if (value) navigate(`/search?q=${encodeURIComponent(value)}`);
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="desktop-sidebar">
+        <Link to="/home" className="brand">
+          <span className="brand-mark"><Icon name="music" size={21} /></span>
+          <span>Sound<span className="brand-accent">Circle</span></span>
+        </Link>
+        <div className="sidebar-label">YOUR SPACE</div>
+        <nav className="side-nav" aria-label="Main navigation">
+          <Link to="/home" className={window.location.pathname === '/home' ? 'nav-item active' : 'nav-item'}><Icon name="home" />Home</Link>
+          <Link to="/search" className={window.location.pathname === '/search' ? 'nav-item active' : 'nav-item'}><Icon name="search" />Search songs</Link>
+          <Link to="/profile" className={window.location.pathname === '/profile' ? 'nav-item active' : 'nav-item'}><Icon name="user" />Profile</Link>
+        </nav>
+        <div className="sidebar-create">
+          <p>Have a song in mind?</p>
+          <Link to="/create" className="button button-primary button-wide"><Icon name="plus" size={18} /> Share a song</Link>
+        </div>
+        <div className="sidebar-bottom">
+          {session ? (
+            <>
+              <Link to="/profile" className="account-mini">
+                <Avatar profile={profile} />
+                <span className="account-mini-text"><strong>{profile?.username || 'Your profile'}</strong><small>View profile</small></span>
+              </Link>
+              <button className="icon-button logout-button" type="button" onClick={onLogout} aria-label="Log out" title="Log out"><Icon name="logout" size={18} /></button>
+            </>
+          ) : (
+            <div className="sidebar-auth">
+              <span className="muted small">Find your music people.</span>
+              <Link to="/login" className="text-link">Log in or join <Icon name="arrow" size={15} /></Link>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      <div className="workspace">
+        <header className="topbar">
+          <Link to="/home" className="mobile-brand"><span className="brand-mark"><Icon name="music" size={19} /></span>SoundCircle</Link>
+          <form className="global-search" onSubmit={search} role="search">
+            <Icon name="search" size={19} />
+            <input aria-label="Search songs" placeholder="Search songs by title, artist, or album" value={searchText} onChange={(event) => setSearchText(event.target.value)} />
+            <kbd>/</kbd>
+          </form>
+          {session ? <Link to="/profile" className="topbar-profile" aria-label="Your profile"><Avatar profile={profile} size="small" /></Link> : <Link to="/login" className="topbar-login">Log in</Link>}
+        </header>
+        <div className="main-grid">
+          <main className="main-content">{children}</main>
+          <aside className="right-rail">
+            <div className="rail-card rail-feature">
+              <span className="eyebrow">A LITTLE ABOUT US</span>
+              <h3>Good songs travel further when shared.</h3>
+              <p>SoundCircle is about the people and stories behind the music you discover.</p>
+            </div>
+            <div className="rail-card">
+              <span className="eyebrow">THE MVP PROMISE</span>
+              <ul className="promise-list">
+                <li><Icon name="check" size={16} />One song per recommendation</li>
+                <li><Icon name="check" size={16} />A real person, a real reason</li>
+                <li><Icon name="check" size={16} />No audio hosted or streamed here</li>
+              </ul>
+            </div>
+            <p className="rail-footer">Discover music. Share your favorites. Find your people.</p>
+          </aside>
+        </div>
+      </div>
+
+      <nav className="mobile-nav" aria-label="Mobile navigation">
+        <Link to="/home" className={window.location.pathname === '/home' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="home" size={21} /><span>Home</span></Link>
+        <Link to="/search" className={window.location.pathname === '/search' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="search" size={21} /><span>Search</span></Link>
+        <Link to="/create" className="mobile-create" aria-label="Share a song"><Icon name="plus" size={23} /></Link>
+        <Link to={session ? '/profile' : '/login'} className="mobile-nav-item"><Icon name="user" size={21} /><span>Profile</span></Link>
+      </nav>
+    </div>
+  );
+}
+
+function SectionHeading({ eyebrow, title, description, action }) {
+  return (
+    <div className="section-heading">
+      <div>
+        {eyebrow && <div className="eyebrow">{eyebrow}</div>}
+        <h1>{title}</h1>
+        {description && <p>{description}</p>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function ConfigNotice({ config }) {
+  if (config?.supabaseConfigured) return null;
+  return (
+    <div className="setup-notice">
+      <span className="setup-dot" />
+      <div><strong>Preview mode</strong><span>Connect Supabase to enable accounts, posting, likes, and comments.</span></div>
+      <Link to="/#setup" className="setup-link">Setup</Link>
+    </div>
+  );
+}
+
+function CommunityPage({ config, session, notify }) {
+  const [posts, setPosts] = useState([]);
+  const [state, setState] = useState('loading');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!config) return;
+    if (!config.supabaseConfigured) {
+      setPosts(previewPosts.map((post) => ({ ...post, preview: true })));
+      setState('preview');
+      return;
+    }
+    let active = true;
+    api('/api/recommendations', { session })
+      .then((data) => { if (active) { setPosts(data.recommendations); setState('ready'); } })
+      .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
+    return () => { active = false; };
+  }, [config, session]);
+
+  async function toggleLike(post) {
+    if (!session) {
+      notify('Sign in to like a recommendation.');
+      navigate('/login');
+      return;
+    }
+    const liked = !post.liked;
+    setPosts((current) => current.map((item) => item.id === post.id ? { ...item, liked, likesCount: item.likesCount + (liked ? 1 : -1) } : item));
+    try {
+      await api(`/api/recommendations/${post.id}/like`, { method: liked ? 'POST' : 'DELETE', session });
+    } catch (requestError) {
+      setPosts((current) => current.map((item) => item.id === post.id ? { ...item, liked: !liked, likesCount: item.likesCount + (liked ? -1 : 1) } : item));
+      notify(requestError.message);
+    }
+  }
+
+  return (
+    <>
+      <ConfigNotice config={config} />
+      <div className="feed-intro">
+        <div>
+          <span className="eyebrow">YOUR COMMUNITY, ON REPEAT</span>
+          <h1>Discover a song.<br /><span>Find a story.</span></h1>
+          <p>Good music finds its way around. Start with someone else’s favorite.</p>
+        </div>
+        <Link to="/create" className="button button-primary"><Icon name="plus" size={18} /> Share a song</Link>
+      </div>
+
+      <div className="feed-section-title">
+        <div><h2>Community feed</h2><p>One song, one reason, shared by a person.</p></div>
+        {state === 'ready' && <span className="live-label"><span /> Latest</span>}
+      </div>
+
+      {state === 'loading' && <div className="loading-stack" aria-label="Loading recommendations"><div className="skeleton-card" /><div className="skeleton-card" /></div>}
+      {state === 'error' && <div className="inline-error" role="alert"><strong>Couldn’t load the community feed.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>}
+      {(state === 'preview' || state === 'ready') && posts.length === 0 && <div className="empty-state"><div className="empty-icon"><Icon name="music" size={28} /></div><h3>Your community starts here.</h3><p>Be the first to share a song and tell everyone why it matters to you.</p><Link to="/create" className="button button-primary">Recommend a song</Link></div>}
+      {(state === 'preview' || state === 'ready') && posts.map((post) => <RecommendationCard key={post.id} post={post} onLike={() => toggleLike(post)} />)}
+      {state === 'preview' && <p className="preview-caption">Sample recommendations · Preview content</p>}
+    </>
+  );
+}
+
+function RecommendationCard({ post, onLike, readOnly = false }) {
+  const song = post.song || {};
+  const author = post.author || {};
+  const artwork = song.artwork_url || song.artworkUrl;
+  const year = song.release_date ? new Date(song.release_date).getFullYear() : '';
+  return (
+    <article className="recommendation-card">
+      <div className="recommendation-top">
+        <Link to={`/users/${encodeURIComponent(author.username || 'listener')}`} className="author-link">
+          <Avatar profile={author} size="small" />
+          <span className="author-name">@{author.username || 'listener'}</span>
+        </Link>
+        <time>{post.preview ? relativeTime(post.createdAt) : relativeTime(post.createdAt)}</time>
+      </div>
+      <Link to={`/song/${post.id}`} className="song-card-main">
+        <div className="artwork-wrap">
+          <Artwork className="song-artwork" src={artwork} alt={`${song.title || 'Song'} cover artwork`} />
+          <span className="recommendation-tag">SONG PICK</span>
+        </div>
+        <div className="song-card-info">
+          <div className="song-label">RECOMMENDED SONG</div>
+          <h3>{song.title || 'Untitled song'}</h3>
+          {song.artist && <p className="song-artist">{song.artist}</p>}
+          {(song.album || year) && <p className="song-album">{[song.album, year].filter(Boolean).join(' · ')}</p>}
+          <blockquote>{post.explanation}</blockquote>
+        </div>
+      </Link>
+      <div className="recommendation-actions">
+        {readOnly
+          ? <span className="action-button"><Icon name="heart" size={18} /><span>{post.likesCount ?? 0}</span></span>
+          : <button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={onLike} disabled={post.preview} aria-label={`${post.liked ? 'Unlike' : 'Like'} ${song.title || 'song recommendation'}`} aria-pressed={Boolean(post.liked)}>
+            <Icon name="heart" size={18} /><span>{post.likesCount ?? 0}</span>
+          </button>}
+        <Link to={`/song/${post.id}#comments`} className="action-button"><Icon name="message" size={18} /><span>{post.commentsCount ?? 0}</span></Link>
+        <span className="action-spacer" />
+        <Link to={`/song/${post.id}`} className="view-details">Read the story <Icon name="arrow" size={16} /></Link>
+      </div>
+    </article>
+  );
+}
+
+function AuthPage({ mode, config, onSignedIn }) {
+  const isSignup = mode === 'signup';
+  const [form, setForm] = useState({ username: '', email: '', password: '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  function update(key, value) { setForm((current) => ({ ...current, [key]: value })); }
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const result = await api(`/api/auth/${isSignup ? 'signup' : 'login'}`, {
+        method: 'POST',
+        body: form,
+      });
+      if (isSignup && result.confirmationRequired) {
+        setMessage('Your account was created. Check your email to verify it, then sign in.');
+        return;
+      }
+      const nextSession = isSignup ? result.session : result;
+      if (!nextSession?.access_token) {
+        setMessage('Check your email to verify your account, then sign in.');
+        return;
+      }
+      const current = await api('/api/auth/me', { session: nextSession });
+      onSignedIn(nextSession, current.profile);
+      navigate('/home');
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="auth-page">
+      <div className="auth-brand-row"><Link to="/" className="brand"><span className="brand-mark"><Icon name="music" size={21} /></span><span>Sound<span className="brand-accent">Circle</span></span></Link><Link to="/home" className="auth-explore">Explore the community <Icon name="arrow" size={15} /></Link></div>
+      <div className="auth-layout">
+        <div className="auth-copy">
+          <span className="eyebrow">{isSignup ? 'YOUR NEXT FAVORITE IS OUT THERE' : 'WELCOME BACK'}</span>
+          <h1>{isSignup ? <>A good song<br />is better <span>shared.</span></> : <>Back to the<br /><span>good stuff.</span></>}</h1>
+          <p>{isSignup ? 'Join a community that discovers music one personal recommendation at a time.' : 'Pick up where your music circle left off.'}</p>
+          <div className="auth-artwork-stack" aria-hidden="true"><div className="artwork-tile tile-one">♫</div><div className="artwork-tile tile-two">♪</div><div className="artwork-tile tile-three"><Icon name="music" size={30} /></div></div>
+        </div>
+        <form className="auth-card" onSubmit={submit}>
+          <span className="eyebrow">{isSignup ? 'CREATE YOUR ACCOUNT' : 'SIGN IN TO SOUNDCIRCLE'}</span>
+          <h2>{isSignup ? 'Join the circle' : 'Welcome back'}</h2>
+          <p className="muted">{isSignup ? 'It starts with the songs you love.' : 'Your people and their songs are waiting.'}</p>
+          {isSignup && <label>Username<input value={form.username} onChange={(e) => update('username', e.target.value)} autoComplete="username" minLength={3} maxLength={24} pattern="[A-Za-z0-9_]+" placeholder="yourmusicname" required /></label>}
+          <label>Email address<input type="email" value={form.email} onChange={(e) => update('email', e.target.value)} autoComplete="email" placeholder="you@example.com" required /></label>
+          <label>Password<input type="password" value={form.password} onChange={(e) => update('password', e.target.value)} autoComplete={isSignup ? 'new-password' : 'current-password'} minLength={8} placeholder="At least 8 characters" required /></label>
+          {error && <div className="form-error" role="alert">{error}</div>}
+          {message && <div className="form-success" role="status">{message}</div>}
+          {!config?.supabaseConfigured && <div className="form-hint">Authentication needs Supabase configuration. Add <code>SUPABASE_ANON_KEY</code> to <code>.env</code>, then restart the app.</div>}
+          <button type="submit" className="button button-primary button-wide" disabled={busy}>{busy ? 'Please wait…' : isSignup ? 'Create account' : 'Log in'} <Icon name="arrow" size={17} /></button>
+          <p className="auth-switch">{isSignup ? 'Already have an account?' : 'New to SoundCircle?'} <Link to={isSignup ? '/login' : '/signup'}>{isSignup ? 'Log in' : 'Create an account'}</Link></p>
+          <p className="auth-terms">By continuing, you agree to keep recommendations kind, personal, and about music—not audio uploads.</p>
+        </form>
+      </div>
+    </main>
+  );
+}
+
+function LandingPage({ config }) {
+  return (
+    <main className="landing-page">
+      <header className="landing-header">
+        <Link to="/" className="brand"><span className="brand-mark"><Icon name="music" size={21} /></span><span>Sound<span className="brand-accent">Circle</span></span></Link>
+        <nav><Link to="/home" className="landing-nav-link">Explore the feed</Link><Link to="/login" className="landing-nav-link">Log in</Link><Link to="/signup" className="button button-primary">Join SoundCircle <Icon name="arrow" size={16} /></Link></nav>
+      </header>
+      {!config?.supabaseConfigured && <div className="landing-preview-note"><span className="setup-dot" /> Preview mode · connect Supabase to enable accounts and posting.</div>}
+      <section className="landing-hero">
+        <div className="hero-copy">
+          <span className="eyebrow"><span className="eyebrow-dot" /> MUSIC SOUNDS BETTER SHARED</span>
+          <h1>Discover your<br/>next favorite <span>song.</span></h1>
+          <p>Find music through real people, share the songs you love, and discover something new every day.</p>
+          <div className="hero-actions"><Link to="/signup" className="button button-primary button-large">Join SoundCircle <Icon name="arrow" /></Link><Link to="/home" className="button button-secondary button-large">Explore songs</Link></div>
+          <div className="hero-social-proof"><div className="avatar-stack"><Avatar profile={{ username: 'M' }} size="tiny" /><Avatar profile={{ username: 'J' }} size="tiny" /><Avatar profile={{ username: 'A' }} size="tiny" /></div><span>Good music travels through people.</span></div>
+        </div>
+        <div className="hero-collage" aria-label="A preview of song recommendations">
+          <div className="collage-glow" />
+          <div className="collage-card collage-back"><div className="collage-cover cover-blue">♫</div><div className="collage-caption"><span>juniperfm</span><strong>Japanese Denim</strong></div></div>
+          <div className="collage-card collage-front"><Artwork className="collage-front-artwork" src={previewPosts[0].song.artwork_url} alt="Sample Space Song artwork" /><div className="collage-caption"><span>marisounds · RECOMMENDS</span><strong>Space Song</strong><small>“Perfect for late-night listening.”</small></div></div>
+          <div className="collage-floating"><span className="floating-heart">♥</span><span>284 music lovers</span></div>
+          <div className="collage-card collage-lower"><div className="collage-cover cover-pink">♪</div><div className="collage-caption"><span>noahlistens</span><strong>From the Start</strong></div></div>
+        </div>
+      </section>
+      <section className="landing-how" id="setup">
+        <div><span className="eyebrow">A SMALL IDEA, A BIG PLAYLIST</span><h2>Music discovery,<br/><span>made personal.</span></h2></div>
+        <div className="how-cards">
+          <div className="how-card"><span className="how-number">01</span><div className="how-icon"><Icon name="search" /></div><h3>Find a song</h3><p>Search a music catalog by song, artist, or album. Get songs back, every time.</p></div>
+          <div className="how-card"><span className="how-number">02</span><div className="how-icon"><Icon name="message" /></div><h3>Tell us why</h3><p>One song per post. Add the personal story that makes someone press “listen elsewhere.”</p></div>
+          <div className="how-card"><span className="how-number">03</span><div className="how-icon"><Icon name="heart" /></div><h3>Pass it on</h3><p>Discover community picks, leave a comment, and help a song find its next person.</p></div>
+        </div>
+      </section>
+      <footer className="landing-footer"><Link to="/" className="brand"><span className="brand-mark"><Icon name="music" size={18} /></span><span>Sound<span className="brand-accent">Circle</span></span></Link><span>Discover music. Share your favorites. Find your people.</span><span className="muted">No audio hosting or playback.</span></footer>
+    </main>
+  );
+}
+
+function SearchPage({ initialQuery, config, session, notify }) {
+  const [query, setQuery] = useState(initialQuery);
+  const [results, setResults] = useState([]);
+  const [state, setState] = useState(initialQuery ? 'loading' : 'idle');
+  const [error, setError] = useState('');
+  const [searched, setSearched] = useState(initialQuery);
+
+  const runSearch = useCallback(async (term) => {
+    const value = term.trim();
+    if (value.length < 2) {
+      setError('Enter at least 2 characters to search.');
+      setState('error');
+      return;
+    }
+    setState('loading');
+    setError('');
+    setSearched(value);
+    try {
+      const data = await api(`/api/music/search?q=${encodeURIComponent(value)}`);
+      setResults(data.songs);
+      setState('ready');
+    } catch (requestError) {
+      setError(requestError.message);
+      setState('error');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (initialQuery) runSearch(initialQuery);
+  }, [initialQuery, runSearch]);
+
+  function submit(event) { event.preventDefault(); runSearch(query); }
+  function recommend(song) {
+    if (!session) {
+      notify('Sign in to recommend a song.');
+      navigate('/login');
+      return;
+    }
+    sessionStorage.setItem('soundcircle.preselectedSong', JSON.stringify(song));
+    navigate('/create');
+  }
+
+  return (
+    <>
+      <SectionHeading eyebrow="SONG CATALOG" title="Search songs" description="Search by title, artist, or album. Results are individual songs." />
+      <form className="search-page-form" onSubmit={submit}>
+        <Icon name="search" />
+        <input autoFocus aria-label="Search the music catalog" placeholder="Try a song, artist, or album…" value={query} onChange={(event) => setQuery(event.target.value)} />
+        <button className="button button-primary" type="submit" disabled={state === 'loading'}>{state === 'loading' ? 'Searching…' : 'Search'}</button>
+      </form>
+      {searched && state === 'ready' && <div className="results-caption">SONGS MATCHING <strong>“{searched}”</strong><span>{results.length} results</span></div>}
+      {state === 'idle' && <div className="search-welcome"><div className="search-welcome-icon"><Icon name="music" size={28} /></div><h3>What song is on your mind?</h3><p>Artist and album searches find songs for you to recommend.</p><div className="search-suggestions"><span>Try</span>{['Space Song', 'Laufey', 'Dream Pop'].map((term) => <button key={term} type="button" onClick={() => { setQuery(term); runSearch(term); }}>{term}</button>)}</div></div>}
+      {state === 'loading' && <div className="search-results-list"><div className="skeleton-result" /><div className="skeleton-result" /><div className="skeleton-result" /></div>}
+      {state === 'error' && <div className="inline-error" role="alert"><strong>Search didn’t work.</strong><span>{error}</span></div>}
+      {state === 'ready' && results.length === 0 && <div className="empty-state compact"><div className="empty-icon"><Icon name="search" /></div><h3>No songs found</h3><p>Try a different title, artist, or album name.</p></div>}
+      {state === 'ready' && results.length > 0 && <div className="search-results-list">{results.map((song) => <SongResult key={song.providerId} song={song} onRecommend={() => recommend(song)} />)}</div>}
+      {!config?.supabaseConfigured && <p className="helper-note">Song search uses the public iTunes Search API. Recommendations need Supabase setup.</p>}
+    </>
+  );
+}
+
+function SongResult({ song, onRecommend }) {
+  return (
+    <article className="song-result">
+      <Artwork className="song-result-artwork" src={song.artworkUrl} alt={`${song.title} artwork`} />
+      <div className="song-result-info"><h3>{song.title}</h3><p>{song.artist || 'Artist unavailable'}{song.album ? ` · ${song.album}` : ''}</p>{song.releaseDate && <span>{new Date(song.releaseDate).getFullYear()}</span>}</div>
+      <button type="button" className="button button-secondary button-small" onClick={onRecommend}><Icon name="plus" size={16} /> Recommend</button>
+    </article>
+  );
+}
+
+function CreatePage({ config, session, notify }) {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [explanation, setExplanation] = useState('');
+  const [searchState, setSearchState] = useState('idle');
+  const [searchError, setSearchError] = useState('');
+  const [submitError, setSubmitError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    try {
+      const song = JSON.parse(sessionStorage.getItem('soundcircle.preselectedSong') || 'null');
+      if (song) { setSelected(song); sessionStorage.removeItem('soundcircle.preselectedSong'); }
+    } catch {
+      sessionStorage.removeItem('soundcircle.preselectedSong');
+    }
+  }, []);
+
+  async function search(event) {
+    event?.preventDefault();
+    const term = query.trim();
+    if (term.length < 2) { setSearchError('Enter at least 2 characters to search.'); return; }
+    setSearchState('loading');
+    setSearchError('');
+    try {
+      const data = await api(`/api/music/search?q=${encodeURIComponent(term)}`);
+      setResults(data.songs);
+      setSearchState('ready');
+    } catch (error) {
+      setSearchError(error.message);
+      setSearchState('error');
+    }
+  }
+
+  async function publish(event) {
+    event.preventDefault();
+    setSubmitError('');
+    if (!selected) { setSubmitError('Search for and select one song before publishing.'); return; }
+    if (!session) { notify('Sign in to publish your recommendation.'); navigate('/login'); return; }
+    setBusy(true);
+    try {
+      const result = await api('/api/recommendations', {
+        method: 'POST',
+        session,
+        body: { song: selected, explanation },
+      });
+      navigate(`/song/${result.id}`);
+    } catch (error) {
+      setSubmitError(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <SectionHeading eyebrow="YOUR NEXT FAVORITE STARTS HERE" title="Share a song" description="Have a song you think others should hear? Tell the community why it matters to you." />
+      <form className="create-form" onSubmit={publish}>
+        <section className="form-section">
+          <div className="step-heading"><span>01</span><div><h2>Choose one song</h2><p>Search by song title, artist, or album. You’ll recommend a song—not an artist or album.</p></div></div>
+          {!selected && <div className="catalog-search">
+            <Icon name="search" />
+            <input aria-label="Search songs" placeholder="Search for a song, artist, or album…" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') search(event); }} />
+            <button type="button" className="button button-secondary" disabled={searchState === 'loading'} onClick={search}>{searchState === 'loading' ? 'Searching…' : 'Find songs'}</button>
+          </div>}
+          {searchError && <p className="form-error">{searchError}</p>}
+          {!selected && searchState === 'ready' && results.length === 0 && <p className="empty-inline">No songs found. Try another search.</p>}
+          {!selected && results.length > 0 && <div className="choose-song-list">{results.slice(0, 6).map((song) => <button type="button" className="choose-song-row" key={song.providerId} onClick={() => setSelected(song)}>{song.artworkUrl ? <img src={song.artworkUrl} alt="" /> : <span className="song-result-placeholder"><Icon name="music" /></span>}<span className="choose-song-copy"><strong>{song.title}</strong><small>{song.artist}{song.album ? ` · ${song.album}` : ''}</small></span><span className="choose-add"><Icon name="plus" size={18} /></span></button>)}</div>}
+          {selected && <div className="selected-song">
+            <Artwork className="selected-cover" src={selected.artworkUrl} alt={`${selected.title} artwork`} />
+            <div><span className="eyebrow">YOUR SONG PICK</span><h3>{selected.title}</h3><p>{selected.artist}{selected.album ? ` · ${selected.album}` : ''}</p></div>
+            <button type="button" className="text-button" onClick={() => setSelected(null)}>Change</button>
+          </div>}
+        </section>
+        <section className={`form-section ${!selected ? 'form-section-muted' : ''}`}>
+          <div className="step-heading"><span>02</span><div><h2>Tell us why</h2><p>What makes this song special? Who do you think would love discovering it?</p></div></div>
+          <label className="textarea-label"><span className="sr-only">Why are you recommending this song?</span><textarea value={explanation} onChange={(event) => setExplanation(event.target.value)} minLength={8} maxLength={1000} placeholder="I recommend this song because…" required disabled={!selected} /></label>
+          <div className="character-count">{explanation.length}/1,000</div>
+        </section>
+        {!session && <div className="sign-in-prompt"><span><Icon name="user" /></span><div><strong>Ready to share?</strong><p>Log in or create an account to publish your song pick.</p></div><Link to="/login" className="text-link">Log in <Icon name="arrow" size={15} /></Link></div>}
+        {submitError && <div className="form-error" role="alert">{submitError}</div>}
+        {!config?.supabaseConfigured && <div className="form-hint">Publishing needs Supabase configured with the MVP migration applied.</div>}
+        <div className="publish-actions"><Link to="/home" className="button button-secondary">Cancel</Link><button type="submit" className="button button-primary" disabled={busy || !selected || !session}>{busy ? 'Publishing…' : 'Publish recommendation'} <Icon name="arrow" size={17} /></button></div>
+      </form>
+    </>
+  );
+}
+
+function SongDetailPage({ id, config, session, notify }) {
+  const previewPost = previewFor(id);
+  const [post, setPost] = useState(previewPost ? { ...previewPost, preview: true } : null);
+  const [comments, setComments] = useState([]);
+  const [state, setState] = useState(previewPost ? 'ready' : 'loading');
+  const [error, setError] = useState('');
+  const [comment, setComment] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (previewPost || !config?.supabaseConfigured) return;
+    let active = true;
+    Promise.all([
+      api(`/api/recommendations/${id}`, { session }),
+      api(`/api/recommendations/${id}/comments`, { session }),
+    ]).then(([recommendationData, commentData]) => {
+      if (!active) return;
+      setPost(recommendationData.recommendation);
+      setComments(commentData.comments);
+      setState('ready');
+    }).catch((requestError) => {
+      if (active) { setError(requestError.message); setState('error'); }
+    });
+    return () => { active = false; };
+  }, [id, config, session, previewPost]);
+
+  async function toggleLike() {
+    if (!session) { notify('Sign in to like a recommendation.'); navigate('/login'); return; }
+    const liked = !post.liked;
+    setPost((current) => ({ ...current, liked, likesCount: current.likesCount + (liked ? 1 : -1) }));
+    try {
+      await api(`/api/recommendations/${post.id}/like`, { method: liked ? 'POST' : 'DELETE', session });
+    } catch (requestError) {
+      setPost((current) => ({ ...current, liked: !liked, likesCount: current.likesCount + (liked ? -1 : 1) }));
+      notify(requestError.message);
+    }
+  }
+
+  async function submitComment(event) {
+    event.preventDefault();
+    if (!session) { notify('Sign in to comment.'); navigate('/login'); return; }
+    setBusy(true);
+    try {
+      await api(`/api/recommendations/${post.id}/comments`, { method: 'POST', session, body: { content: comment } });
+      const data = await api(`/api/recommendations/${post.id}/comments`, { session });
+      setComments(data.comments);
+      setComment('');
+      setPost((current) => ({ ...current, commentsCount: data.comments.length }));
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (state === 'loading') return <div className="loading-stack"><div className="skeleton-card" /></div>;
+  if (state === 'error') return <div className="inline-error" role="alert"><strong>Couldn’t load this recommendation.</strong><span>{error}</span><Link to="/home" className="text-link">Back to the community feed</Link></div>;
+  if (!post) return <div className="empty-state"><h3>Recommendation not found</h3><Link to="/home" className="text-link">Back to the feed</Link></div>;
+
+  const song = post.song || {};
+  const author = post.author || {};
+  const year = song.release_date ? new Date(song.release_date).getFullYear() : '';
+  return (
+    <>
+      {post.preview && <ConfigNotice config={config} />}
+      <Link to="/home" className="back-link">← Back to community</Link>
+      <article className="detail-card">
+        <div className="detail-hero">
+          <Artwork className="detail-cover" src={song.artwork_url} alt={`${song.title} artwork`} />
+          <div className="detail-song-copy"><span className="eyebrow">ONE SONG, ONE REASON</span><h1>{song.title}</h1>{song.artist && <p>{song.artist}</p>}{song.album && <span>{song.album}{year ? ` · ${year}` : ''}</span>}</div>
+        </div>
+        <div className="detail-author"><Avatar profile={author} /><div><span>Recommended by</span><Link to={`/users/${encodeURIComponent(author.username || 'listener')}`}><strong>@{author.username}</strong></Link></div><time>{relativeTime(post.createdAt)}</time></div>
+        <blockquote className="detail-explanation">“{post.explanation}”</blockquote>
+        <div className="detail-actions"><button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={toggleLike} disabled={post.preview}><Icon name="heart" /><span>{post.likesCount} likes</span></button><span className="action-button"><Icon name="message" /><span>{post.commentsCount} comments</span></span></div>
+      </article>
+      <section id="comments" className="comments-section">
+        <div className="feed-section-title"><div><h2>The conversation</h2><p>What did this song make you feel?</p></div></div>
+        {post.preview && <p className="helper-note">Comments are shown when the live community is connected.</p>}
+        {comments.length > 0 && <div className="comment-list">{comments.map((item) => <article className="comment-item" key={item.id}><Avatar profile={item.profiles} size="small" /><div><div className="comment-meta"><strong>@{item.profiles?.username || 'listener'}</strong><time>{relativeTime(item.created_at)}</time></div><p>{item.content}</p></div></article>)}</div>}
+        {!comments.length && !post.preview && <div className="empty-comments">No comments yet. Start the conversation.</div>}
+        {session && !post.preview ? <form className="comment-form" onSubmit={submitComment}><Avatar profile={{ username: 'you' }} size="small" /><input value={comment} onChange={(event) => setComment(event.target.value)} maxLength={500} placeholder="Leave a thoughtful comment…" aria-label="Your comment" required /><button className="button button-primary button-small" type="submit" disabled={busy || !comment.trim()}>{busy ? 'Posting…' : 'Comment'}</button></form> : !post.preview && <div className="sign-in-prompt"><div><strong>Join the conversation</strong><p>Sign in to leave a comment or like this song.</p></div><Link to="/login" className="text-link">Log in <Icon name="arrow" size={15} /></Link></div>}
+      </section>
+    </>
+  );
+}
+
+function ProfilePage({ config, session, profile, onProfileChange, notify }) {
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState({ username: profile?.username || '', bio: profile?.bio || '', avatarUrl: profile?.avatar_url || '' });
+  const [recommendations, setRecommendations] = useState([]);
+  const [state, setState] = useState('loading');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setForm({ username: profile?.username || '', bio: profile?.bio || '', avatarUrl: profile?.avatar_url || '' });
+  }, [profile]);
+
+  useEffect(() => {
+    if (!profile?.username || !config?.supabaseConfigured) { setState('empty'); return; }
+    let active = true;
+    api(`/api/profiles/${encodeURIComponent(profile.username)}`, { session })
+      .then((data) => { if (active) { setRecommendations(data.recommendations); setState('ready'); } })
+      .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
+    return () => { active = false; };
+  }, [profile?.username, session, config]);
+
+  async function saveProfile(event) {
+    event.preventDefault();
+    try {
+      const data = await api('/api/profile', { method: 'PUT', session, body: form });
+      onProfileChange(data.profile);
+      setEditing(false);
+      notify('Profile updated.');
+    } catch (requestError) {
+      setError(requestError.message);
+    }
+  }
+
+  if (!session) return <div className="empty-state"><div className="empty-icon"><Icon name="user" /></div><h3>Your profile is waiting</h3><p>Sign in to set up your username, picture, and bio.</p><Link to="/login" className="button button-primary">Log in</Link></div>;
+  return (
+    <>
+      <SectionHeading eyebrow="YOUR MUSICAL IDENTITY" title="Your profile" description="A little about you, and the songs you’ve shared." action={!editing && <button className="button button-secondary button-small" onClick={() => setEditing(true)}>Edit profile</button>} />
+      <section className="profile-header-card">
+        <Avatar profile={profile} size="large" />
+        <div className="profile-header-copy"><h2>@{profile?.username}</h2><p>{profile?.bio || 'Add a bio to tell your music circle a little about you.'}</p><span className="profile-member">Member since {profile?.created_at ? new Date(profile.created_at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : 'recently'}</span></div>
+      </section>
+      {editing && <form className="profile-edit-form" onSubmit={saveProfile}><div className="edit-form-heading"><h3>Edit your profile</h3><button type="button" className="icon-button" onClick={() => setEditing(false)} aria-label="Close profile editor"><Icon name="close" /></button></div><label>Username<input value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} minLength={3} maxLength={24} pattern="[A-Za-z0-9_]+" required /></label><label>Profile picture URL <span className="muted">(optional, HTTPS)</span><input type="url" value={form.avatarUrl} onChange={(event) => setForm({ ...form, avatarUrl: event.target.value })} placeholder="https://…" /></label><label>Bio<textarea value={form.bio} onChange={(event) => setForm({ ...form, bio: event.target.value })} maxLength={160} placeholder="What kind of music do you love?" /></label>{error && <p className="form-error">{error}</p>}<button className="button button-primary" type="submit">Save profile</button></form>}
+      <div className="profile-posts-heading"><h2>Your recommendations</h2><Link to="/create" className="text-link">Share a song <Icon name="arrow" size={15} /></Link></div>
+      {state === 'loading' && <div className="skeleton-card" />}
+      {state === 'error' && <div className="inline-error" role="alert">{error}</div>}
+      {state === 'empty' && <div className="setup-notice">Connect Supabase to load your recommendations.</div>}
+      {state === 'ready' && recommendations.length === 0 && <div className="empty-state compact"><h3>No recommendations yet</h3><p>Share one song and tell your circle why you love it.</p><Link to="/create" className="button button-primary">Recommend a song</Link></div>}
+      {state === 'ready' && recommendations.map((post) => <RecommendationCard key={post.id} post={post} readOnly />)}
+    </>
+  );
+}
+
+function PublicProfilePage({ username, config, session }) {
+  const [data, setData] = useState(null);
+  const [state, setState] = useState('loading');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!config?.supabaseConfigured) { setState('preview'); return; }
+    let active = true;
+    api(`/api/profiles/${encodeURIComponent(username)}`, { session })
+      .then((response) => { if (active) { setData(response); setState('ready'); } })
+      .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
+    return () => { active = false; };
+  }, [username, config, session]);
+  const sample = previewPosts.find((post) => post.author.username.toLowerCase() === username.toLowerCase());
+  if (state === 'preview' && sample) {
+    return <><ConfigNotice config={config} /><SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${sample.author.username}`} description="A music lover sharing songs with the community." /> <RecommendationCard post={{ ...sample, preview: true }} /></>;
+  }
+  if (state === 'loading') return <div className="skeleton-card" />;
+  if (state === 'error' || state === 'preview') return <div className="empty-state"><h3>{state === 'error' ? 'Profile not available' : 'Connect to meet this listener'}</h3><p>{error || 'Public profiles will appear when the community database is connected.'}</p><Link to="/home" className="text-link">Back to community</Link></div>;
+  return <><SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${data.profile.username}`} description={data.profile.bio || 'A music lover sharing songs with the community.'} /><section className="profile-header-card"><Avatar profile={data.profile} size="large" /><div className="profile-header-copy"><h2>@{data.profile.username}</h2><p>{data.profile.bio}</p></div></section><h2 className="profile-posts-heading">Song recommendations</h2>{data.recommendations.length ? data.recommendations.map((post) => <RecommendationCard key={post.id} post={post} readOnly />) : <div className="empty-state compact"><h3>No recommendations yet</h3></div>}</>;
+}
+
+createRoot(document.getElementById('root')).render(<App />);
