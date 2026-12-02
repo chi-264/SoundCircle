@@ -9,7 +9,7 @@ npm install
 cp .env.example .env
 ```
 
-Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`, then apply `supabase/migrations/202612030001_mvp.sql` to your Supabase project using its SQL Editor or migration tooling.
+Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`, then apply the SQL files in `supabase/migrations/` to your Supabase project in filename order using its SQL Editor or migration tooling. If `202612030001_mvp.sql` is already applied, apply the newer migration only.
 
 Start the app:
 

@@ -129,7 +129,7 @@ function mapRecommendation(row, currentUserId) {
 }
 
 function recommendationSelect() {
-  return 'id,user_id,song_id,explanation,created_at,profiles(username,avatar_url),songs(id,title,artist,album,release_date,artwork_url),likes(user_id),comments(id)';
+  return 'id,user_id,song_id,explanation,created_at,profiles!recommendations_user_id_fkey(username,avatar_url),songs(id,title,artist,album,release_date,artwork_url),likes(user_id),comments(id)';
 }
 
 async function lookupItunesSong(providerId) {
@@ -372,7 +372,7 @@ app.get('/api/recommendations/:id/comments', async (req, res, next) => {
   try {
     validateUuid(req.params.id);
     const query = new URLSearchParams({
-      select: 'id,content,created_at,profiles(username,avatar_url)',
+      select: 'id,content,created_at,profiles!comments_user_id_fkey(username,avatar_url)',
       recommendation_id: `eq.${req.params.id}`,
       order: 'created_at.asc',
     });
