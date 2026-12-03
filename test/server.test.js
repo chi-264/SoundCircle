@@ -859,3 +859,114 @@ test('following recommendations batches more than 100 followed users', async () 
     await server.close();
   }
 });
+
+test('notification endpoints paginate, count unread records, and mark only the signed-in user read', async () => {
+  const userId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const notificationId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const requests = [];
+  const server = await startTestServer(async (url, init = {}) => {
+    if (url === 'https://test.supabase.co/auth/v1/user') {
+      return jsonResponse({ id: userId });
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/notifications?')) {
+      const requestUrl = new URL(url);
+      requests.push({ requestUrl, init });
+      if (init.headers?.prefer === 'count=exact') {
+        return new Response(null, { headers: { 'content-range': '0-0/3' } });
+      }
+      if (init.method === 'PATCH') return new Response(null, { status: 204 });
+      return jsonResponse([
+        { id: notificationId, type: 'reply', read_at: null, actor: { username: 'june' } },
+        { id: 'cccccccc-cccc-cccc-cccc-cccccccccccc', type: 'follow', read_at: null, actor: { username: 'kai' } },
+        { id: 'dddddddd-dddd-dddd-dddd-dddddddddddd', type: 'like', read_at: null, actor: { username: 'lee' } },
+      ]);
+    }
+    throw new Error(`Unexpected URL: ${init.method || 'GET'} ${url}`);
+  });
+
+  try {
+    const headers = { authorization: 'Bearer valid-token', 'content-type': 'application/json' };
+    const response = await fetch(`${server.baseUrl}/api/notifications?limit=2&offset=0`, { headers });
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.notifications.length, 2);
+    assert.equal(data.unreadCount, 3);
+    assert.equal(data.hasMore, true);
+    assert.equal(data.nextOffset, 2);
+    assert.equal(requests[0].requestUrl.searchParams.get('recipient_id'), `eq.${userId}`);
+    assert.equal(requests[0].requestUrl.searchParams.get('limit'), '3');
+    assert.equal(requests[1].requestUrl.searchParams.get('read_at'), 'is.null');
+    assert.equal(requests[1].init.headers.authorization, 'Bearer valid-token');
+
+    const marked = await fetch(`${server.baseUrl}/api/notifications/${notificationId}/read`, {
+      method: 'PATCH',
+      headers,
+    });
+    assert.equal(marked.status, 204);
+    assert.equal(requests[2].requestUrl.searchParams.get('recipient_id'), `eq.${userId}`);
+    assert.equal(requests[2].requestUrl.searchParams.get('id'), `eq.${notificationId}`);
+    assert.equal(requests[2].init.method, 'PATCH');
+    assert.equal(JSON.parse(requests[2].init.body).read_at.includes('T'), true);
+
+    const markAll = await fetch(`${server.baseUrl}/api/notifications/read-all`, {
+      method: 'PATCH',
+      headers,
+    });
+    assert.equal(markAll.status, 204);
+    assert.equal(requests[3].requestUrl.searchParams.get('recipient_id'), `eq.${userId}`);
+  } finally {
+    await server.close();
+  }
+});
+
+test('comment replies must target a top-level comment on the same recommendation', async () => {
+  const recommendationId = '11111111-1111-1111-1111-111111111111';
+  const parentId = '22222222-2222-2222-2222-222222222222';
+  const replyId = '33333333-3333-3333-3333-333333333333';
+  let insertedComment;
+  const server = await startTestServer(async (url, init = {}) => {
+    if (url === 'https://test.supabase.co/auth/v1/user') {
+      return jsonResponse({ id: 'user-1' });
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/comments')) {
+      const query = new URL(url);
+      if (init.method === 'POST') {
+        insertedComment = JSON.parse(init.body);
+        return jsonResponse([{ id: replyId, ...insertedComment }]);
+      }
+      const parent = query.searchParams.get('id');
+      if (parent === `eq.${parentId}`) return jsonResponse([{ id: parentId, parent_comment_id: null }]);
+      if (parent === `eq.${replyId}`) return jsonResponse([{ id: replyId, parent_comment_id: parentId }]);
+      return jsonResponse([]);
+    }
+    throw new Error(`Unexpected URL: ${init.method || 'GET'} ${url}`);
+  });
+
+  try {
+    const headers = { authorization: 'Bearer valid-token', 'content-type': 'application/json' };
+    const validReply = await fetch(`${server.baseUrl}/api/recommendations/${recommendationId}/comments`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ content: 'I agree with you.', parentCommentId: parentId }),
+    });
+    assert.equal(validReply.status, 201);
+    assert.equal(insertedComment.parent_comment_id, parentId);
+    assert.equal((await validReply.json()).comment.id, replyId);
+
+    const nestedReply = await fetch(`${server.baseUrl}/api/recommendations/${recommendationId}/comments`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ content: 'A reply to a reply.', parentCommentId: replyId }),
+    });
+    assert.equal(nestedReply.status, 400);
+
+    const crossRecommendation = await fetch(`${server.baseUrl}/api/recommendations/${recommendationId}/comments`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ content: 'A reply to another song.', parentCommentId: '44444444-4444-4444-4444-444444444444' }),
+    });
+    assert.equal(crossRecommendation.status, 404);
+  } finally {
+    await server.close();
+  }
+});

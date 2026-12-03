@@ -9,7 +9,7 @@ npm install
 cp .env.example .env
 ```
 
-Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`, then apply the SQL files in `supabase/migrations/` to your Supabase project in filename order using its SQL Editor or migration tooling. If `202612030001_mvp.sql` is already applied, apply all newer migrations, including `202612030006_music_taste.sql` and `202612030007_personal_library_collections.sql`.
+Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`, then apply the SQL files in `supabase/migrations/` to your Supabase project in filename order using its SQL Editor or migration tooling. If `202612030001_mvp.sql` is already applied, apply all newer migrations, including `202612030006_music_taste.sql`, `202612030007_personal_library_collections.sql`, and `202612030008_social_threads_notifications.sql`.
 
 Start the app:
 
@@ -48,6 +48,7 @@ Apple/iTunes is not configured as an OAuth provider. Song detail pages instead l
 - Publish one song with a personal explanation.
 - A community feed, likes, and comments.
 - Follow listeners, view follower/following counts and lists, browse recommendations in a Following feed, and organize music in a personal library.
+- Reply to top-level comments, share song recommendation links, and receive in-app notifications for likes, comments, replies, and new followers.
 - Find recommended songs on Apple Music, Spotify, or YouTube Music from song detail pages.
 - Responsive desktop, tablet, and mobile layouts.
 
@@ -62,3 +63,7 @@ The Discover page adds genre filtering with Latest, Trending, and Underrated fee
 ## Personal music library and collections
 
 The Music Library keeps Saved Music, Want to Listen, and My Favorites as separate song statuses. Users can create private or public collections, rename or delete them, add songs from their library, and remove items. Public collections can be shared by link and appear on profiles; favorite songs are also displayed on profiles. Apply `202612030007_personal_library_collections.sql` after the earlier migrations to enable these features. It copies existing saved recommendations into the new Saved Music library.
+
+## Replies, sharing, and notifications
+
+Comments support one level of replies, with replies restricted to a top-level comment on the same recommendation. Recommendation links can be shared using the browser's native share sheet where supported, or copied to the clipboard. In-app notifications are generated for likes, comments, replies, and new followers; users can mark one notification or all notifications as read. Apply `202612030008_social_threads_notifications.sql` after migration 007. Its database triggers create the notification records, while row-level security limits notification reads and read-state updates to their recipient.

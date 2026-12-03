@@ -6,6 +6,7 @@ import './styles.css';
 const SESSION_KEY = 'soundcircle.session';
 const SUPABASE_AUTH_STORAGE_KEY = 'soundcircle.supabase.auth';
 const SESSION_SYNC_EVENT = 'soundcircle:session';
+const NOTIFICATION_CHANGE_EVENT = 'soundcircle:notifications-changed';
 
 const previewPosts = [
   {
@@ -109,7 +110,14 @@ async function api(path, { session, method = 'GET', body, _retried = false } = {
   if (session?.access_token) headers.authorization = `Bearer ${session.access_token}`;
   if (body !== undefined) headers['content-type'] = 'application/json';
   const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-  if (response.status === 204) return null;
+  const canAffectNotifications = (
+    (method === 'POST' && /^\/api\/(?:recommendations\/[^/]+\/(?:like|comments)|follows\/)/.test(path))
+    || (method === 'PATCH' && path.startsWith('/api/notifications/'))
+  );
+  if (response.status === 204) {
+    if (canAffectNotifications) window.dispatchEvent(new Event(NOTIFICATION_CHANGE_EVENT));
+    return null;
+  }
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && !_retried && session?.refresh_token && path !== '/api/auth/refresh' && !path.startsWith('/api/auth/login')) {
     const refreshed = await refreshStoredSession(session);
@@ -124,6 +132,7 @@ async function api(path, { session, method = 'GET', body, _retried = false } = {
     error.status = response.status;
     throw error;
   }
+  if (canAffectNotifications) window.dispatchEvent(new Event(NOTIFICATION_CHANGE_EVENT));
   return data;
 }
 
@@ -161,6 +170,8 @@ function Icon({ name, size = 20 }) {
     heart: <path d="M20.8 8.7c0 4.1-8.8 10.3-8.8 10.3S3.2 12.8 3.2 8.7A4.4 4.4 0 0 1 12 6.3a4.4 4.4 0 0 1 8.8 2.4Z" />,
     bookmark: <><path d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5V21l-6-4-6 4Z" /></>,
     message: <><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-6.5A7.5 7.5 0 1 1 20 11.5Z" /></>,
+    share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.7 10.7 6.6-4.4m-6.6 7 6.6 4.4" /></>,
+    bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
     arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
     music: <><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></>,
     close: <><path d="m6 6 12 12M18 6 6 18" /></>,
@@ -212,6 +223,67 @@ function relativeTime(value) {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h ago`;
   return `${Math.floor(hours / 24)}d ago`;
+}
+
+function NotificationBell({ session, route }) {
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!session) {
+      setUnreadCount(0);
+      setError('');
+      return undefined;
+    }
+
+    let active = true;
+    const refresh = () => {
+      api('/api/notifications?limit=1', { session })
+        .then((data) => {
+          if (!active) return;
+          setUnreadCount(data.unreadCount);
+          setError('');
+        })
+        .catch((requestError) => {
+          if (!active) return;
+          setError(requestError.message);
+        });
+    };
+    refresh();
+    window.addEventListener(NOTIFICATION_CHANGE_EVENT, refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      active = false;
+      window.removeEventListener(NOTIFICATION_CHANGE_EVENT, refresh);
+      window.clearInterval(timer);
+    };
+  }, [session, route]);
+
+  if (!session) return null;
+  const label = error
+    ? 'Notifications unavailable'
+    : unreadCount > 0
+      ? `Notifications, ${unreadCount} unread`
+      : 'Notifications';
+  return (
+    <Link to="/notifications" className={`notification-bell${error ? ' has-error' : ''}`} aria-label={label} title={error || label}>
+      <Icon name="bell" size={19} />
+      {error ? <span className="notification-count notification-error-count">!</span>
+        : unreadCount > 0 && <span className="notification-count">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+    </Link>
+  );
+}
+
+async function sharePageLink(url, title) {
+  if (navigator.share) {
+    await navigator.share({ title, url });
+    return 'Share dialog opened.';
+  }
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(url);
+    return 'Link copied to clipboard.';
+  }
+  throw new Error('Sharing is unavailable in this browser. Copy the page URL to share it.');
 }
 
 function previewFor(id) {
@@ -371,6 +443,8 @@ function App() {
     page = <CreatePage {...pageProps} />;
   } else if (pathname === '/discover') {
     page = <DiscoverPage {...pageProps} />;
+  } else if (pathname === '/notifications') {
+    page = <NotificationsPage {...pageProps} />;
   } else if (pathname === '/following') {
     page = <FollowingPage {...pageProps} />;
   } else if (pathname === '/saved') {
@@ -469,6 +543,7 @@ function AppShell({ children, profile, session, onLogout }) {
             <input ref={searchInputRef} aria-label="Search songs" placeholder="Search songs by title, artist, or album" value={searchText} onChange={(event) => setSearchText(event.target.value)} />
             <kbd>/</kbd>
           </form>
+          {session && <NotificationBell session={session} route={window.location.pathname} />}
           {session ? <Link to="/profile" className="topbar-profile" aria-label="Your profile"><Avatar profile={profile} size="small" /></Link> : <Link to="/login" className="topbar-login">Log in</Link>}
         </header>
         <div className="main-grid">
@@ -544,6 +619,159 @@ function useRecommendationSave(setPosts, session, notify) {
       notify(requestError.message);
     }
   }, [setPosts, session, notify]);
+}
+
+function NotificationsPage({ config, session }) {
+  const [notifications, setNotifications] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [state, setState] = useState('loading');
+  const [error, setError] = useState('');
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [busy, setBusy] = useState('');
+
+  useEffect(() => {
+    if (!session || !config?.supabaseConfigured) {
+      setState('ready');
+      setNotifications([]);
+      return undefined;
+    }
+
+    let active = true;
+    setState('loading');
+    api('/api/notifications?limit=20&offset=0', { session })
+      .then((data) => {
+        if (!active) return;
+        setNotifications(data.notifications);
+        setUnreadCount(data.unreadCount);
+        setHasMore(data.hasMore);
+        setNextOffset(data.nextOffset);
+        setState('ready');
+        setError('');
+      })
+      .catch((requestError) => {
+        if (!active) return;
+        setError(requestError.message);
+        setState('error');
+      });
+    return () => { active = false; };
+  }, [config?.supabaseConfigured, session]);
+
+  async function markAsRead(id) {
+    const notification = notifications.find((item) => item.id === id);
+    if (!notification || notification.read_at) return true;
+    setBusy(id);
+    try {
+      await api(`/api/notifications/${id}/read`, { method: 'PATCH', session });
+      setNotifications((current) => current.map((item) => (
+        item.id === id ? { ...item, read_at: new Date().toISOString() } : item
+      )));
+      setUnreadCount((current) => Math.max(0, current - 1));
+      setError('');
+      return true;
+    } catch (requestError) {
+      setError(requestError.message);
+      return false;
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function markAllAsRead() {
+    setBusy('all');
+    try {
+      await api('/api/notifications/read-all', { method: 'PATCH', session });
+      const readAt = new Date().toISOString();
+      setNotifications((current) => current.map((item) => ({ ...item, read_at: item.read_at || readAt })));
+      setUnreadCount(0);
+      setError('');
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function loadMore() {
+    setLoadingMore(true);
+    try {
+      const data = await api(`/api/notifications?limit=20&offset=${nextOffset}`, { session });
+      setNotifications((current) => [...current, ...data.notifications]);
+      setUnreadCount(data.unreadCount);
+      setHasMore(data.hasMore);
+      setNextOffset(data.nextOffset);
+      setError('');
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  function openNotification(notification) {
+    const destination = notification.type === 'follow' && notification.actor?.username
+      ? `/users/${encodeURIComponent(notification.actor.username)}`
+      : notification.recommendation?.id
+        ? `/song/${notification.recommendation.id}`
+        : '/notifications';
+    void (async () => {
+      if (await markAsRead(notification.id)) navigate(destination);
+    })();
+  }
+
+  function notificationMessage(notification) {
+    const username = notification.actor?.username || 'A listener';
+    if (notification.type === 'like') return `${username} liked your song recommendation`;
+    if (notification.type === 'comment') return `${username} commented on your recommendation`;
+    if (notification.type === 'reply') return `${username} replied to your comment`;
+    return `${username} followed you`;
+  }
+
+  if (!session) {
+    return (
+      <>
+        <SectionHeading eyebrow="YOUR CIRCLE" title="Notifications" description="Keep up with the listeners and songs in your circle." />
+        <div className="empty-state"><h3>Sign in to see notifications</h3><p>Likes, comments, replies, and new followers will show up here.</p><Link to="/login" className="button button-primary">Log in</Link></div>
+      </>
+    );
+  }
+
+  if (state === 'loading') return <div className="loading-stack"><div className="skeleton-card" /></div>;
+
+  return (
+    <>
+      <SectionHeading
+        eyebrow="YOUR CIRCLE"
+        title="Notifications"
+        description={unreadCount ? `${unreadCount} unread update${unreadCount === 1 ? '' : 's'} from your community.` : 'You’re all caught up.'}
+        action={unreadCount > 0 && <button type="button" className="button button-secondary button-small" onClick={markAllAsRead} disabled={busy !== ''}>{busy === 'all' ? 'Updating…' : 'Mark all as read'}</button>}
+      />
+      {error && state !== 'error' && <div className="inline-error" role="alert">{error}</div>}
+      {!config?.supabaseConfigured && <ConfigNotice config={config} />}
+      {state === 'error' && <div className="empty-state"><h3>Couldn’t load notifications</h3><p>{error}</p></div>}
+      {state === 'ready' && config?.supabaseConfigured && !notifications.length && <div className="empty-state"><h3>No notifications yet</h3><p>Likes, comments, replies, and new followers will show up here.</p></div>}
+      {notifications.length > 0 && (
+        <div className="notification-list" aria-label="Recent notifications">
+          {notifications.map((notification) => {
+            const song = notification.recommendation?.songs;
+            return (
+              <article className={`notification-item${notification.read_at ? ' is-read' : ' is-unread'}`} key={notification.id}>
+                <Avatar profile={notification.actor} size="small" />
+                <button type="button" className="notification-open" onClick={() => openNotification(notification)}>
+                  <strong>{notificationMessage(notification)}</strong>
+                  {song?.title && <span>{song.title}{song.artist ? ` · ${song.artist}` : ''}</span>}
+                  <time dateTime={notification.created_at}>{relativeTime(notification.created_at)}</time>
+                </button>
+                {!notification.read_at && <button type="button" className="notification-mark-read" onClick={() => markAsRead(notification.id)} disabled={busy !== ''}>{busy === notification.id ? 'Saving…' : 'Mark read'}</button>}
+              </article>
+            );
+          })}
+        </div>
+      )}
+      {hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more'}</button></div>}
+    </>
+  );
 }
 
 function CommunityPage({ config, session, notify }) {
@@ -860,6 +1088,7 @@ function songListeningLinks(song) {
 
 function RecommendationCard({ post, onLike, onSave }) {
   const [saving, setSaving] = useState(false);
+  const [shareStatus, setShareStatus] = useState('');
   const song = post.song || {};
   const author = post.author || {};
   const artwork = song.artwork_url || song.artworkUrl;
@@ -871,6 +1100,15 @@ function RecommendationCard({ post, onLike, onSave }) {
       await onSave();
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function shareRecommendation() {
+    try {
+      const url = new URL(`/song/${post.id}`, window.location.origin).toString();
+      setShareStatus(await sharePageLink(url, song.title || 'SoundCircle song recommendation'));
+    } catch (error) {
+      if (error.name !== 'AbortError') setShareStatus(error.message);
     }
   }
 
@@ -909,9 +1147,11 @@ function RecommendationCard({ post, onLike, onSave }) {
         {onSave && <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={saveRecommendation} disabled={saving || post.preview} aria-label={`${post.saved ? 'Remove' : 'Save'} ${song.title || 'song recommendation'} ${post.saved ? 'from' : 'to'} saved songs`} aria-pressed={Boolean(post.saved)}>
           <Icon name="bookmark" size={18} /><span>{saving ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save'}</span>
         </button>}
+        {!post.preview && <button type="button" className="action-button" onClick={shareRecommendation}><Icon name="share" size={17} /><span>Share</span></button>}
         <span className="action-spacer" />
         <Link to={`/song/${post.id}`} className="view-details">Read the story <Icon name="arrow" size={16} /></Link>
       </div>
+      {shareStatus && <p className="share-status" role="status">{shareStatus}</p>}
     </article>
   );
 }
@@ -1260,6 +1500,10 @@ function SongDetailPage({ id, config, session, profile, notify }) {
   const [editingCommentText, setEditingCommentText] = useState('');
   const [commentActionBusy, setCommentActionBusy] = useState(false);
   const [confirmDeleteCommentId, setConfirmDeleteCommentId] = useState('');
+  const [replyCommentId, setReplyCommentId] = useState('');
+  const [replyText, setReplyText] = useState('');
+  const [replyBusy, setReplyBusy] = useState(false);
+  const [shareStatus, setShareStatus] = useState('');
 
   useEffect(() => {
     if (previewPost || !config?.supabaseConfigured) return;
@@ -1314,6 +1558,15 @@ function SongDetailPage({ id, config, session, profile, notify }) {
       notify(requestError.message);
     } finally {
       setSaveBusy(false);
+    }
+  }
+
+  async function shareRecommendation() {
+    try {
+      const url = new URL(`/song/${post.id}`, window.location.origin).toString();
+      setShareStatus(await sharePageLink(url, post.song?.title || 'SoundCircle song recommendation'));
+    } catch (shareError) {
+      if (shareError.name !== 'AbortError') setShareStatus(shareError.message);
     }
   }
 
@@ -1384,6 +1637,28 @@ function SongDetailPage({ id, config, session, profile, notify }) {
     }
   }
 
+  async function submitReply(event, parentCommentId) {
+    event.preventDefault();
+    if (!session) { notify('Sign in to reply.'); navigate('/login'); return; }
+    setReplyBusy(true);
+    try {
+      await api(`/api/recommendations/${post.id}/comments`, {
+        method: 'POST',
+        session,
+        body: { content: replyText, parentCommentId },
+      });
+      const data = await api(`/api/recommendations/${post.id}/comments`, { session });
+      setComments(data.comments);
+      setPost((current) => ({ ...current, commentsCount: data.comments.length }));
+      setReplyText('');
+      setReplyCommentId('');
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setReplyBusy(false);
+    }
+  }
+
   async function saveEditedComment(event, commentId) {
     event.preventDefault();
     setCommentActionBusy(true);
@@ -1408,8 +1683,9 @@ function SongDetailPage({ id, config, session, profile, notify }) {
     setCommentActionBusy(true);
     try {
       await api(`/api/comments/${commentId}`, { method: 'DELETE', session });
-      setComments((current) => current.filter((item) => item.id !== commentId));
-      setPost((current) => ({ ...current, commentsCount: Math.max(0, (current.commentsCount ?? 1) - 1) }));
+      const data = await api(`/api/recommendations/${post.id}/comments`, { session });
+      setComments(data.comments);
+      setPost((current) => ({ ...current, commentsCount: data.comments.length }));
       setConfirmDeleteCommentId('');
       notify('Comment deleted.');
     } catch (requestError) {
@@ -1417,6 +1693,52 @@ function SongDetailPage({ id, config, session, profile, notify }) {
     } finally {
       setCommentActionBusy(false);
     }
+  }
+
+  function renderComment(item, isReply = false) {
+    const isCommentOwner = Boolean(profile?.id && item.user_id === profile.id);
+    const isEditingThis = editingCommentId === item.id;
+    return (
+      <article className={`comment-item${isReply ? ' comment-reply' : ''}`} key={item.id}>
+        <Avatar profile={item.profiles} size="small" />
+        <div>
+          <div className="comment-meta">
+            <strong>@{item.profiles?.username || 'listener'}</strong>
+            <time>{relativeTime(item.created_at)}</time>
+            <span className="comment-actions">
+              {session && !isReply && <button type="button" className="comment-action-link" onClick={() => { setReplyCommentId(item.id); setReplyText(''); }}>Reply</button>}
+              {isCommentOwner && !isEditingThis && <>
+                <button type="button" className="comment-action-link" onClick={() => { setEditingCommentId(item.id); setEditingCommentText(item.content); setConfirmDeleteCommentId(''); }}>Edit</button>
+                <button type="button" className="comment-action-link danger" onClick={() => setConfirmDeleteCommentId(item.id)}>Delete</button>
+              </>}
+            </span>
+          </div>
+          {isEditingThis ? (
+            <form className="comment-edit-form" onSubmit={(event) => saveEditedComment(event, item.id)}>
+              <input value={editingCommentText} onChange={(event) => setEditingCommentText(event.target.value)} maxLength={500} aria-label="Edit your comment" required />
+              <div className="inline-edit-actions">
+                <button type="button" className="button button-secondary button-small" onClick={() => setEditingCommentId('')} disabled={commentActionBusy}>Cancel</button>
+                <button type="submit" className="button button-primary button-small" disabled={commentActionBusy || !editingCommentText.trim()}>{commentActionBusy ? 'Saving…' : 'Save'}</button>
+              </div>
+            </form>
+          ) : <p>{item.content}</p>}
+          {replyCommentId === item.id && !isReply && (
+            <form className="reply-form" onSubmit={(event) => submitReply(event, item.id)}>
+              <input value={replyText} onChange={(event) => setReplyText(event.target.value)} maxLength={500} placeholder={`Reply to @${item.profiles?.username || 'listener'}…`} aria-label={`Reply to ${item.profiles?.username || 'listener'}`} required />
+              <button type="button" className="button button-secondary button-small" onClick={() => setReplyCommentId('')} disabled={replyBusy}>Cancel</button>
+              <button type="submit" className="button button-primary button-small" disabled={replyBusy || !replyText.trim()}>{replyBusy ? 'Replying…' : 'Reply'}</button>
+            </form>
+          )}
+          {confirmDeleteCommentId === item.id && (
+            <div className="inline-confirm" role="alert">
+              <span>Delete this comment?</span>
+              <button type="button" className="button button-secondary button-small" onClick={() => setConfirmDeleteCommentId('')} disabled={commentActionBusy}>Cancel</button>
+              <button type="button" className="button button-danger button-small" onClick={() => deleteComment(item.id)} disabled={commentActionBusy}>{commentActionBusy ? 'Deleting…' : 'Delete'}</button>
+            </div>
+          )}
+        </div>
+      </article>
+    );
   }
 
   if (state === 'loading') return <div className="loading-stack"><div className="skeleton-card" /></div>;
@@ -1458,6 +1780,7 @@ function SongDetailPage({ id, config, session, profile, notify }) {
           <button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={toggleLike} disabled={post.preview}><Icon name="heart" /><span>{post.likesCount} likes</span></button>
           <Link to="#comments" className="action-button"><Icon name="message" /><span>{post.commentsCount} comments</span></Link>
           <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={toggleSave} disabled={post.preview || saveBusy} aria-pressed={Boolean(post.saved)}><Icon name="bookmark" /><span>{saveBusy ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save song'}</span></button>
+          <button type="button" className="action-button" onClick={shareRecommendation}><Icon name="share" /><span>Share</span></button>
           <button type="button" className={`action-button ${libraryItems.some((item) => item.status === 'want_to_listen') ? 'saved' : ''}`} onClick={() => toggleLibraryStatus('want_to_listen')} disabled={post.preview || libraryBusy !== ''} aria-pressed={libraryItems.some((item) => item.status === 'want_to_listen')}>{libraryBusy === 'want_to_listen' ? 'Updating…' : libraryItems.some((item) => item.status === 'want_to_listen') ? 'Want to Listen ✓' : 'Want to Listen'}</button>
           <button type="button" className={`action-button ${libraryItems.some((item) => item.status === 'favorite') ? 'liked' : ''}`} onClick={() => toggleLibraryStatus('favorite')} disabled={post.preview || libraryBusy !== ''} aria-pressed={libraryItems.some((item) => item.status === 'favorite')}>{libraryBusy === 'favorite' ? 'Updating…' : libraryItems.some((item) => item.status === 'favorite') ? 'Favorite ✓' : 'Add to Favorites'}</button>
           {isOwner && !editingPost && (
@@ -1467,6 +1790,7 @@ function SongDetailPage({ id, config, session, profile, notify }) {
             </div>
           )}
         </div>
+        {shareStatus && <p className="share-status" role="status">{shareStatus}</p>}
         {confirmDeletePost && (
           <div className="inline-confirm" role="alert">
             <span>Delete this recommendation? This cannot be undone.</span>
@@ -1478,45 +1802,12 @@ function SongDetailPage({ id, config, session, profile, notify }) {
       <section id="comments" className="comments-section">
         <div className="feed-section-title"><div><h2>The conversation</h2><p>What did this song make you feel?</p></div></div>
         {post.preview && <p className="helper-note">Comments are shown when the live community is connected.</p>}
-        {comments.length > 0 && <div className="comment-list">{comments.map((item) => {
-          const isCommentOwner = Boolean(profile?.id && item.user_id === profile.id);
-          const isEditingThis = editingCommentId === item.id;
-          return (
-            <article className="comment-item" key={item.id}>
-              <Avatar profile={item.profiles} size="small" />
-              <div>
-                <div className="comment-meta">
-                  <strong>@{item.profiles?.username || 'listener'}</strong>
-                  <time>{relativeTime(item.created_at)}</time>
-                  {isCommentOwner && !isEditingThis && (
-                    <span className="comment-actions">
-                      <button type="button" className="comment-action-link" onClick={() => { setEditingCommentId(item.id); setEditingCommentText(item.content); setConfirmDeleteCommentId(''); }}>Edit</button>
-                      <button type="button" className="comment-action-link danger" onClick={() => setConfirmDeleteCommentId(item.id)}>Delete</button>
-                    </span>
-                  )}
-                </div>
-                {isEditingThis ? (
-                  <form className="comment-edit-form" onSubmit={(event) => saveEditedComment(event, item.id)}>
-                    <input value={editingCommentText} onChange={(event) => setEditingCommentText(event.target.value)} maxLength={500} aria-label="Edit your comment" required />
-                    <div className="inline-edit-actions">
-                      <button type="button" className="button button-secondary button-small" onClick={() => setEditingCommentId('')} disabled={commentActionBusy}>Cancel</button>
-                      <button type="submit" className="button button-primary button-small" disabled={commentActionBusy || !editingCommentText.trim()}>{commentActionBusy ? 'Saving…' : 'Save'}</button>
-                    </div>
-                  </form>
-                ) : (
-                  <p>{item.content}</p>
-                )}
-                {confirmDeleteCommentId === item.id && (
-                  <div className="inline-confirm" role="alert">
-                    <span>Delete this comment?</span>
-                    <button type="button" className="button button-secondary button-small" onClick={() => setConfirmDeleteCommentId('')} disabled={commentActionBusy}>Cancel</button>
-                    <button type="button" className="button button-danger button-small" onClick={() => deleteComment(item.id)} disabled={commentActionBusy}>{commentActionBusy ? 'Deleting…' : 'Delete'}</button>
-                  </div>
-                )}
-              </div>
-            </article>
-          );
-        })}</div>}
+        {comments.length > 0 && <div className="comment-list">{comments.filter((item) => !item.parent_comment_id).map((item) => (
+          <div className="comment-thread" key={item.id}>
+            {renderComment(item)}
+            {comments.filter((reply) => reply.parent_comment_id === item.id).map((reply) => renderComment(reply, true))}
+          </div>
+        ))}</div>}
         {!comments.length && !post.preview && <div className="empty-comments">No comments yet. Start the conversation.</div>}
         {session && !post.preview ? <form className="comment-form" onSubmit={submitComment}><Avatar profile={profile || { username: 'you' }} size="small" /><input value={comment} onChange={(event) => setComment(event.target.value)} maxLength={500} placeholder="Leave a thoughtful comment…" aria-label="Your comment" required /><button className="button button-primary button-small" type="submit" disabled={busy || !comment.trim()}>{busy ? 'Posting…' : 'Comment'}</button></form> : !post.preview && <div className="sign-in-prompt"><div><strong>Join the conversation</strong><p>Sign in to leave a comment or like this song.</p></div><Link to="/login" className="text-link">Log in <Icon name="arrow" size={15} /></Link></div>}
       </section>

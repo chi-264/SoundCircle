@@ -271,12 +271,12 @@ export async function createApp({
     return data;
   }
 
-  async function supabaseCount(resource) {
+  async function supabaseCount(resource, { token, errorMessage = 'Could not determine profile connection counts.' } = {}) {
     requireSupabase();
     const response = await fetchFn(`${normalizedSupabaseUrl}${resource}`, {
       headers: {
         apikey: supabaseKey,
-        authorization: `Bearer ${supabaseKey}`,
+        authorization: `Bearer ${token || supabaseKey}`,
         accept: 'application/json',
         prefer: 'count=exact',
         range: '0-0',
@@ -287,7 +287,7 @@ export async function createApp({
       throw new HttpError(response.status, data?.msg || data?.message || 'Supabase count request failed.');
     }
     const match = response.headers.get('content-range')?.match(/\/(\d+|\*)$/);
-    if (!match || match[1] === '*') throw new HttpError(502, 'Could not determine profile connection counts.');
+    if (!match || match[1] === '*') throw new HttpError(502, errorMessage);
     return Number(match[1]);
   }
 
@@ -1123,6 +1123,7 @@ export async function createApp({
           limit: String(pageSize),
           offset: String(offset),
         });
+
         const page = await supabaseRequest(`/rest/v1/saved_music?${savedQuery}`, { token });
         savedRows.push(...(page || []));
         if (!page || page.length < pageSize) break;
@@ -1149,6 +1150,82 @@ export async function createApp({
         })
         .filter(Boolean);
       res.json({ recommendations });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/notifications', async (req, res, next) => {
+    try {
+      const { token, user } = await authenticatedUser(req);
+      const { limit, offset } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 50 });
+      const query = new URLSearchParams({
+        select: 'id,type,created_at,read_at,actor:profiles!notifications_actor_id_fkey(username,avatar_url),recommendation:recommendations!notifications_recommendation_id_fkey(id,songs(title,artist)),comment:comments!notifications_comment_id_fkey(id,content)',
+        recipient_id: `eq.${user.id}`,
+        order: 'created_at.desc',
+        limit: String(limit + 1),
+        offset: String(offset),
+      });
+      const unreadQuery = new URLSearchParams({
+        select: 'id',
+        recipient_id: `eq.${user.id}`,
+        read_at: 'is.null',
+      });
+      const [rows, unreadCount] = await Promise.all([
+        supabaseRequest(`/rest/v1/notifications?${query}`, { token }),
+        supabaseCount(`/rest/v1/notifications?${unreadQuery}`, {
+          token,
+          errorMessage: 'Could not determine unread notification count.',
+        }),
+      ]);
+      const list = rows || [];
+      const notifications = list.slice(0, limit);
+      res.json({
+        notifications,
+        unreadCount,
+        hasMore: list.length > limit,
+        nextOffset: offset + notifications.length,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.patch('/api/notifications/read-all', async (req, res, next) => {
+    try {
+      const { token, user } = await authenticatedUser(req);
+      const query = new URLSearchParams({
+        recipient_id: `eq.${user.id}`,
+        read_at: 'is.null',
+      });
+      await supabaseRequest(`/rest/v1/notifications?${query}`, {
+        method: 'PATCH',
+        token,
+        prefer: 'return=minimal',
+        body: { read_at: new Date().toISOString() },
+      });
+      res.status(204).end();
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.patch('/api/notifications/:id/read', async (req, res, next) => {
+    try {
+      const { token, user } = await authenticatedUser(req);
+      validateUuid(req.params.id);
+      const query = new URLSearchParams({
+        id: `eq.${req.params.id}`,
+        recipient_id: `eq.${user.id}`,
+        read_at: 'is.null',
+      });
+      await supabaseRequest(`/rest/v1/notifications?${query}`, {
+        method: 'PATCH',
+        token,
+        prefer: 'return=minimal',
+        body: { read_at: new Date().toISOString() },
+      });
+      res.status(204).end();
     } catch (error) {
       next(error);
     }
@@ -1400,7 +1477,7 @@ export async function createApp({
       validateUuid(req.params.id);
       const { token } = await optionalAuthenticatedUser(req);
       const query = new URLSearchParams({
-        select: 'id,user_id,content,created_at,profiles!comments_user_id_fkey(username,avatar_url)',
+        select: 'id,user_id,content,created_at,parent_comment_id,profiles!comments_user_id_fkey(username,avatar_url)',
         recommendation_id: `eq.${req.params.id}`,
         order: 'created_at.asc',
       });
@@ -1417,11 +1494,25 @@ export async function createApp({
       validateUuid(req.params.id);
       const content = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
       if (content.length < 1 || content.length > 500) throw new HttpError(400, 'Comments must be between 1 and 500 characters.');
+      const parentCommentId = req.body?.parentCommentId ?? null;
+      if (parentCommentId !== null) {
+        if (typeof parentCommentId !== 'string') throw new HttpError(400, 'Invalid parent comment.');
+        validateUuid(parentCommentId);
+        const parentQuery = new URLSearchParams({
+          select: 'id,parent_comment_id',
+          id: `eq.${parentCommentId}`,
+          recommendation_id: `eq.${req.params.id}`,
+          limit: '1',
+        });
+        const parentRows = await supabaseRequest(`/rest/v1/comments?${parentQuery}`, { token });
+        if (!parentRows?.[0]) throw new HttpError(404, 'Parent comment not found.');
+        if (parentRows[0].parent_comment_id) throw new HttpError(400, 'Replies must be attached to a top-level comment.');
+      }
       const rows = await supabaseRequest('/rest/v1/comments', {
         method: 'POST',
         token,
         prefer: 'return=representation',
-        body: { user_id: user.id, recommendation_id: req.params.id, content },
+        body: { user_id: user.id, recommendation_id: req.params.id, parent_comment_id: parentCommentId, content },
       });
       res.status(201).json({ comment: rows?.[0] });
     } catch (error) {
