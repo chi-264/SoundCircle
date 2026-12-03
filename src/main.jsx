@@ -122,6 +122,7 @@ function Icon({ name, size = 20 }) {
     user: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
     users: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M16 4.8a3.5 3.5 0 0 1 0 6.7M18 14a6 6 0 0 1 3.5 5.5" /></>,
     heart: <path d="M20.8 8.7c0 4.1-8.8 10.3-8.8 10.3S3.2 12.8 3.2 8.7A4.4 4.4 0 0 1 12 6.3a4.4 4.4 0 0 1 8.8 2.4Z" />,
+    bookmark: <><path d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5V21l-6-4-6 4Z" /></>,
     message: <><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-6.5A7.5 7.5 0 1 1 20 11.5Z" /></>,
     arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
     music: <><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></>,
@@ -246,6 +247,8 @@ function App() {
     page = <CreatePage {...pageProps} />;
   } else if (pathname === '/following') {
     page = <FollowingPage {...pageProps} />;
+  } else if (pathname === '/saved') {
+    page = <SavedPage {...pageProps} />;
   } else if (pathname === '/profile') {
     page = <ProfilePage {...pageProps} />;
   } else if (pathname.startsWith('/users/')) {
@@ -289,6 +292,7 @@ function AppShell({ children, profile, session, onLogout, onNotify }) {
           <Link to="/home" className={window.location.pathname === '/home' ? 'nav-item active' : 'nav-item'}><Icon name="home" />Home</Link>
           <Link to="/search" className={window.location.pathname === '/search' || window.location.pathname === '/people' ? 'nav-item active' : 'nav-item'}><Icon name="search" />Search</Link>
           <Link to="/following" className={window.location.pathname === '/following' ? 'nav-item active' : 'nav-item'}><Icon name="users" />Following</Link>
+          <Link to="/saved" className={window.location.pathname === '/saved' ? 'nav-item active' : 'nav-item'}><Icon name="bookmark" />Saved songs</Link>
           <Link to="/profile" className={window.location.pathname === '/profile' ? 'nav-item active' : 'nav-item'}><Icon name="user" />Profile</Link>
         </nav>
         <div className="sidebar-create">
@@ -414,6 +418,22 @@ function CommunityPage({ config, session, notify }) {
     }
   }
 
+  async function toggleSave(post) {
+    if (!session) {
+      notify('Sign in to save a recommendation.');
+      navigate('/login');
+      return;
+    }
+    const saved = !post.saved;
+    setPosts((current) => current.map((item) => item.id === post.id ? { ...item, saved } : item));
+    try {
+      await api(`/api/recommendations/${post.id}/save`, { method: saved ? 'POST' : 'DELETE', session });
+    } catch (requestError) {
+      setPosts((current) => current.map((item) => item.id === post.id ? { ...item, saved: !saved } : item));
+      notify(requestError.message);
+    }
+  }
+
   return (
     <>
       <ConfigNotice config={config} />
@@ -434,17 +454,28 @@ function CommunityPage({ config, session, notify }) {
       {state === 'loading' && <div className="loading-stack" aria-label="Loading recommendations"><div className="skeleton-card" /><div className="skeleton-card" /></div>}
       {state === 'error' && <div className="inline-error" role="alert"><strong>Couldn’t load the community feed.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>}
       {(state === 'preview' || state === 'ready') && posts.length === 0 && <div className="empty-state"><div className="empty-icon"><Icon name="music" size={28} /></div><h3>Your community starts here.</h3><p>Be the first to share a song and tell everyone why it matters to you.</p><Link to="/create" className="button button-primary">Recommend a song</Link></div>}
-      {(state === 'preview' || state === 'ready') && posts.map((post) => <RecommendationCard key={post.id} post={post} onLike={() => toggleLike(post)} />)}
+      {(state === 'preview' || state === 'ready') && posts.map((post) => <RecommendationCard key={post.id} post={post} onLike={() => toggleLike(post)} onSave={() => toggleSave(post)} />)}
       {state === 'preview' && <p className="preview-caption">Sample recommendations · Preview content</p>}
     </>
   );
 }
 
-function RecommendationCard({ post, onLike, readOnly = false }) {
+function RecommendationCard({ post, onLike, onSave, readOnly = false }) {
+  const [saving, setSaving] = useState(false);
   const song = post.song || {};
   const author = post.author || {};
   const artwork = song.artwork_url || song.artworkUrl;
   const year = song.release_date ? new Date(song.release_date).getFullYear() : '';
+
+  async function saveRecommendation() {
+    setSaving(true);
+    try {
+      await onSave();
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <article className="recommendation-card">
       <div className="recommendation-top">
@@ -473,6 +504,9 @@ function RecommendationCard({ post, onLike, readOnly = false }) {
           : <button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={onLike} disabled={post.preview} aria-label={`${post.liked ? 'Unlike' : 'Like'} ${song.title || 'song recommendation'}`} aria-pressed={Boolean(post.liked)}>
             <Icon name="heart" size={18} /><span>{post.likesCount ?? 0}</span>
           </button>}
+        {onSave && <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={saveRecommendation} disabled={saving || post.preview} aria-label={`${post.saved ? 'Remove' : 'Save'} ${song.title || 'song recommendation'} ${post.saved ? 'from' : 'to'} saved songs`} aria-pressed={Boolean(post.saved)}>
+          <Icon name="bookmark" size={18} /><span>{saving ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save'}</span>
+        </button>}
         <Link to={`/song/${post.id}#comments`} className="action-button"><Icon name="message" size={18} /><span>{post.commentsCount ?? 0}</span></Link>
         <span className="action-spacer" />
         <Link to={`/song/${post.id}`} className="view-details">Read the story <Icon name="arrow" size={16} /></Link>
@@ -775,6 +809,7 @@ function SongDetailPage({ id, config, session, notify }) {
   const [error, setError] = useState('');
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
+  const [saveBusy, setSaveBusy] = useState(false);
 
   useEffect(() => {
     if (previewPost || !config?.supabaseConfigured) return;
@@ -802,6 +837,21 @@ function SongDetailPage({ id, config, session, notify }) {
     } catch (requestError) {
       setPost((current) => ({ ...current, liked: !liked, likesCount: current.likesCount + (liked ? -1 : 1) }));
       notify(requestError.message);
+    }
+  }
+
+  async function toggleSave() {
+    if (!session) { notify('Sign in to save a recommendation.'); navigate('/login'); return; }
+    const saved = !post.saved;
+    setPost((current) => ({ ...current, saved }));
+    setSaveBusy(true);
+    try {
+      await api(`/api/recommendations/${post.id}/save`, { method: saved ? 'POST' : 'DELETE', session });
+    } catch (requestError) {
+      setPost((current) => ({ ...current, saved: !saved }));
+      notify(requestError.message);
+    } finally {
+      setSaveBusy(false);
     }
   }
 
@@ -840,7 +890,7 @@ function SongDetailPage({ id, config, session, notify }) {
         </div>
         <div className="detail-author"><Avatar profile={author} /><div><span>Recommended by</span><Link to={`/users/${encodeURIComponent(author.username || 'listener')}`}><strong>@{author.username}</strong></Link></div><time>{relativeTime(post.createdAt)}</time></div>
         <blockquote className="detail-explanation">“{post.explanation}”</blockquote>
-        <div className="detail-actions"><button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={toggleLike} disabled={post.preview}><Icon name="heart" /><span>{post.likesCount} likes</span></button><span className="action-button"><Icon name="message" /><span>{post.commentsCount} comments</span></span></div>
+        <div className="detail-actions"><button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={toggleLike} disabled={post.preview}><Icon name="heart" /><span>{post.likesCount} likes</span></button><button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={toggleSave} disabled={post.preview || saveBusy} aria-pressed={Boolean(post.saved)}><Icon name="bookmark" /><span>{saveBusy ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save song'}</span></button><span className="action-button"><Icon name="message" /><span>{post.commentsCount} comments</span></span></div>
       </article>
       <section id="comments" className="comments-section">
         <div className="feed-section-title"><div><h2>The conversation</h2><p>What did this song make you feel?</p></div></div>
@@ -878,6 +928,44 @@ function FollowingPage({ config, session }) {
       {profiles.length === 0
         ? <div className="empty-state"><div className="empty-icon"><Icon name="users" /></div><h3>Your music circle is still growing.</h3><p>Search for a listener by username and follow them to see them here.</p><Link to="/search?type=people" className="button button-primary">Find people</Link></div>
         : <div className="followed-list">{profiles.map((person) => <Link className="followed-person" to={`/users/${encodeURIComponent(person.username)}`} key={person.id}><Avatar profile={person} /><span className="followed-person-info"><strong>@{person.username}</strong><small>{person.bio || 'Music lover'}</small></span><Icon name="arrow" size={17} /></Link>)}</div>}
+    </>
+  );
+}
+
+function SavedPage({ config, session, notify }) {
+  const [recommendations, setRecommendations] = useState([]);
+  const [state, setState] = useState('loading');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!session) { setState('signed-out'); return; }
+    if (!config?.supabaseConfigured) { setState('preview'); return; }
+    let active = true;
+    api('/api/saved-recommendations', { session })
+      .then((data) => { if (active) { setRecommendations(data.recommendations); setState('ready'); } })
+      .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
+    return () => { active = false; };
+  }, [config, session]);
+
+  async function removeSaved(post) {
+    try {
+      await api(`/api/recommendations/${post.id}/save`, { method: 'DELETE', session });
+      setRecommendations((current) => current.filter((item) => item.id !== post.id));
+    } catch (requestError) {
+      notify(requestError.message);
+    }
+  }
+
+  if (state === 'loading') return <div className="loading-stack" aria-label="Loading saved songs"><div className="skeleton-card" /></div>;
+  if (state === 'signed-out') return <div className="empty-state"><div className="empty-icon"><Icon name="bookmark" /></div><h3>Your saved songs, all in one place.</h3><p>Log in to save recommendations and come back to them anytime.</p><Link to="/login" className="button button-primary">Log in</Link></div>;
+  if (state === 'preview') return <><ConfigNotice config={config} /><div className="empty-state"><h3>Connect to save recommendations</h3><p>Your saved songs will appear here when the community database is connected.</p></div></>;
+  if (state === 'error') return <div className="inline-error" role="alert"><strong>Couldn’t load your saved songs.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>;
+  return (
+    <>
+      <SectionHeading eyebrow="YOUR LISTENING SHELF" title="Saved songs" description="Recommendations you’ve saved to revisit later." />
+      {recommendations.length === 0
+        ? <div className="empty-state"><div className="empty-icon"><Icon name="bookmark" /></div><h3>Your saved shelf is empty.</h3><p>Save a recommendation from the feed or a song’s story to keep it here.</p><Link to="/home" className="button button-primary">Explore recommendations</Link></div>
+        : recommendations.map((post) => <RecommendationCard key={post.id} post={post} readOnly onSave={() => removeSaved(post)} />)}
     </>
   );
 }
@@ -955,7 +1043,7 @@ function ProfilePage({ config, session, profile, onProfileChange, notify }) {
         <div className="profile-header-copy"><h2>@{profile?.username}</h2><p>{profile?.bio || 'Add a bio to tell your music circle a little about you.'}</p><span className="profile-member">Member since {profile?.created_at ? new Date(profile.created_at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : 'recently'}</span></div>
       </section>
       {editing && <form className="profile-edit-form" onSubmit={saveProfile}><div className="edit-form-heading"><h3>Edit your profile</h3><button type="button" className="icon-button" onClick={() => setEditing(false)} aria-label="Close profile editor"><Icon name="close" /></button></div><label>Username<input value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} minLength={3} maxLength={24} pattern="[A-Za-z0-9_]+" required /></label><label>Profile picture URL <span className="muted">(optional, HTTPS)</span><input type="url" value={form.avatarUrl} onChange={(event) => setForm({ ...form, avatarUrl: event.target.value })} placeholder="https://…" /></label><label>Bio<textarea value={form.bio} onChange={(event) => setForm({ ...form, bio: event.target.value })} maxLength={160} placeholder="What kind of music do you love?" /></label>{error && <p className="form-error">{error}</p>}<button className="button button-primary" type="submit">Save profile</button></form>}
-      <div className="profile-posts-heading"><h2>Your recommendations</h2><Link to="/create" className="text-link">Share a song <Icon name="arrow" size={15} /></Link></div>
+      <div className="profile-posts-heading"><h2>Your recommendations</h2><div className="profile-posts-links"><Link to="/saved" className="text-link"><Icon name="bookmark" size={15} />Saved songs</Link><Link to="/create" className="text-link">Share a song <Icon name="arrow" size={15} /></Link></div></div>
       {state === 'loading' && <div className="skeleton-card" />}
       {state === 'error' && <div className="inline-error" role="alert">{error}</div>}
       {state === 'empty' && <div className="setup-notice">Connect Supabase to load your recommendations.</div>}

@@ -35,6 +35,7 @@ Only the Supabase anon/publishable key belongs in application configuration. Nev
 - Search by song title, artist, or album, returning song results only.
 - Publish one song with a personal explanation.
 - A community feed, likes, and comments.
+- Follow listeners and save recommendations to a personal Saved Songs library.
 - Responsive desktop, tablet, and mobile layouts.
 
-User following and username search are the first Should-have features. Saved-song libraries remain deferred until the remaining Must-have functionality has been verified in production.
+User following, username search, and saved recommendations are Should-have features that build on the completed Must-have release.

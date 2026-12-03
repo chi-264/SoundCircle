@@ -136,7 +136,20 @@ function mapRecommendation(row, currentUserId) {
     likesCount: likes.length,
     commentsCount: comments.length,
     liked: Boolean(currentUserId && likes.some((like) => like.user_id === currentUserId)),
+    saved: Boolean(row.saved),
   };
+}
+
+async function savedRecommendationIdsFor(userId, token, recommendationIds) {
+  if (!userId || !recommendationIds.length) return new Set();
+  const query = new URLSearchParams({
+    select: 'recommendation_id',
+    user_id: `eq.${userId}`,
+    recommendation_id: `in.(${recommendationIds.join(',')})`,
+    limit: String(recommendationIds.length),
+  });
+  const rows = await supabaseRequest(`/rest/v1/saved_recommendations?${query}`, { token });
+  return new Set((rows || []).map((row) => row.recommendation_id));
 }
 
 function recommendationSelect() {
@@ -273,7 +286,8 @@ app.get('/api/recommendations', async (req, res, next) => {
       limit: '30',
     });
     const rows = await supabaseRequest(`/rest/v1/recommendations?${query}`, { token });
-    res.json({ recommendations: (rows || []).map((row) => mapRecommendation(row, currentUserId)) });
+    const savedIds = await savedRecommendationIdsFor(currentUserId, token, (rows || []).map((row) => row.id));
+    res.json({ recommendations: (rows || []).map((row) => mapRecommendation({ ...row, saved: savedIds.has(row.id) }, currentUserId)) });
   } catch (error) {
     next(error);
   }
@@ -292,7 +306,8 @@ app.get('/api/recommendations/:id', async (req, res, next) => {
     });
     const rows = await supabaseRequest(`/rest/v1/recommendations?${query}`, { token });
     if (!rows?.[0]) throw new HttpError(404, 'Recommendation not found.');
-    res.json({ recommendation: mapRecommendation(rows[0], currentUserId) });
+    const savedIds = await savedRecommendationIdsFor(currentUserId, token, [rows[0].id]);
+    res.json({ recommendation: mapRecommendation({ ...rows[0], saved: savedIds.has(rows[0].id) }, currentUserId) });
   } catch (error) {
     next(error);
   }
@@ -374,6 +389,79 @@ app.delete('/api/recommendations/:id/like', async (req, res, next) => {
     });
     await supabaseRequest(`/rest/v1/likes?${query}`, { method: 'DELETE', token });
     res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/recommendations/:id/save', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    validateUuid(req.params.id);
+    const query = new URLSearchParams({ on_conflict: 'user_id,recommendation_id' });
+    await supabaseRequest(`/rest/v1/saved_recommendations?${query}`, {
+      method: 'POST',
+      token,
+      prefer: 'resolution=ignore-duplicates,return=minimal',
+      body: { user_id: user.id, recommendation_id: req.params.id },
+    });
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete('/api/recommendations/:id/save', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    validateUuid(req.params.id);
+    const query = new URLSearchParams({
+      user_id: `eq.${user.id}`,
+      recommendation_id: `eq.${req.params.id}`,
+    });
+    await supabaseRequest(`/rest/v1/saved_recommendations?${query}`, { method: 'DELETE', token });
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/saved-recommendations', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    const pageSize = 500;
+    const savedRows = [];
+    for (let offset = 0; ; offset += pageSize) {
+      const savedQuery = new URLSearchParams({
+        select: 'recommendation_id,created_at',
+        user_id: `eq.${user.id}`,
+        order: 'created_at.desc',
+        limit: String(pageSize),
+        offset: String(offset),
+      });
+      const page = await supabaseRequest(`/rest/v1/saved_recommendations?${savedQuery}`, { token });
+      savedRows.push(...(page || []));
+      if (!page || page.length < pageSize) break;
+    }
+    if (!savedRows?.length) return res.json({ recommendations: [] });
+    const rowsById = new Map();
+    for (let offset = 0; offset < savedRows.length; offset += 100) {
+      const recommendationIds = savedRows.slice(offset, offset + 100).map((row) => row.recommendation_id);
+      const recommendationsQuery = new URLSearchParams({
+        select: recommendationSelect(),
+        id: `in.(${recommendationIds.join(',')})`,
+        limit: String(recommendationIds.length),
+      });
+      const rows = await supabaseRequest(`/rest/v1/recommendations?${recommendationsQuery}`, { token });
+      for (const row of rows || []) rowsById.set(row.id, row);
+    }
+    const recommendations = savedRows
+      .map((saved) => {
+        const row = rowsById.get(saved.recommendation_id);
+        return row ? { ...mapRecommendation({ ...row, saved: true }, user.id), savedAt: saved.created_at } : null;
+      })
+      .filter(Boolean);
+    res.json({ recommendations });
   } catch (error) {
     next(error);
   }

@@ -161,6 +161,8 @@ img { display: block; max-width: 100%; }
 .action-button:disabled { cursor: default; opacity: .7; }
 .action-button.liked { color: #f18ab7; }
 .action-button.liked svg { fill: rgba(236,72,153,.22); }
+.action-button.saved { color: #c4b5fd; }
+.action-button.saved svg { fill: rgba(167,139,250,.2); }
 .action-spacer { flex: 1; }
 .view-details { display: inline-flex; align-items: center; gap: 5px; padding: 6px 2px 6px 8px; color: #b9a6f1; font-size: 10px; font-weight: 700; }
 .view-details:hover { color: white; }
@@ -267,7 +269,7 @@ img { display: block; max-width: 100%; }
 .detail-author > div > a { color: #e3d8ff; font-size: 11px; }
 .detail-author time { margin-left: auto; color: #737580; font-size: 9px; }
 .detail-explanation { margin: 19px 0; color: #d1ced8; font: 500 15px/1.75 'Manrope',sans-serif; }
-.detail-actions { display: flex; gap: 7px; }
+.detail-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .comments-section { margin-top: 27px; }
 .comment-list { display: grid; gap: 15px; margin: 11px 0 17px; }
 .comment-item { display: flex; align-items: flex-start; gap: 10px; }
@@ -294,6 +296,7 @@ img { display: block; max-width: 100%; }
 .edit-form-heading h3 { margin: 0; font: 700 14px 'Manrope',sans-serif; }
 .profile-posts-heading { margin: 25px 0 13px; }
 .profile-posts-heading h2 { margin: 0; font: 700 16px 'Manrope',sans-serif; }
+.profile-posts-links { display: flex; flex-wrap: wrap; gap: 13px; }
 .followed-list { display: grid; gap: 9px; }
 .followed-person { display: flex; min-width: 0; align-items: center; gap: 12px; padding: 12px; border: 1px solid rgba(255,255,255,.07); border-radius: 13px; background: rgba(29,32,38,.85); }
 .followed-person:hover { border-color: rgba(167,139,250,.28); background: rgba(35,36,45,.92); }
