@@ -582,6 +582,33 @@ app.get('/api/following', async (req, res, next) => {
   }
 });
 
+app.get('/api/following/recommendations', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    const followsQuery = new URLSearchParams({
+      select: 'following_id',
+      follower_id: `eq.${user.id}`,
+      order: 'created_at.desc',
+      limit: '500',
+    });
+    const follows = await supabaseRequest(`/rest/v1/follows?${followsQuery}`, { token });
+    if (!follows?.length) return res.json({ recommendations: [] });
+    const query = new URLSearchParams({
+      select: recommendationSelect(),
+      user_id: `in.(${follows.map((follow) => follow.following_id).join(',')})`,
+      order: 'created_at.desc',
+      limit: '30',
+    });
+    const rows = await supabaseRequest(`/rest/v1/recommendations?${query}`, { token });
+    const savedIds = await savedRecommendationIdsFor(user.id, token, (rows || []).map((row) => row.id));
+    res.json({
+      recommendations: (rows || []).map((row) => mapRecommendation({ ...row, saved: savedIds.has(row.id) }, user.id)),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get('/api/users/search', async (req, res, next) => {
   try {
     const username = String(req.query.q || '').trim();

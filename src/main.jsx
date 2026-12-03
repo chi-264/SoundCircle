@@ -903,8 +903,10 @@ function SongDetailPage({ id, config, session, notify }) {
   );
 }
 
-function FollowingPage({ config, session }) {
+function FollowingPage({ config, session, notify }) {
   const [profiles, setProfiles] = useState([]);
+  const [recommendations, setRecommendations] = useState([]);
+  const [tab, setTab] = useState('recommendations');
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
 
@@ -912,22 +914,64 @@ function FollowingPage({ config, session }) {
     if (!session) { setState('signed-out'); return; }
     if (!config?.supabaseConfigured) { setState('preview'); return; }
     let active = true;
-    api('/api/following', { session })
-      .then((data) => { if (active) { setProfiles(data.profiles); setState('ready'); } })
+    Promise.all([
+      api('/api/following', { session }),
+      api('/api/following/recommendations', { session }),
+    ])
+      .then(([followingData, recommendationData]) => {
+        if (active) {
+          setProfiles(followingData.profiles);
+          setRecommendations(recommendationData.recommendations);
+          setState('ready');
+        }
+      })
       .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
     return () => { active = false; };
   }, [config, session]);
 
-  if (state === 'loading') return <div className="skeleton-card" aria-label="Loading followed listeners" />;
+  async function toggleLike(post) {
+    const liked = !post.liked;
+    setRecommendations((current) => current.map((item) => item.id === post.id ? { ...item, liked, likesCount: item.likesCount + (liked ? 1 : -1) } : item));
+    try {
+      await api(`/api/recommendations/${post.id}/like`, { method: liked ? 'POST' : 'DELETE', session });
+    } catch (requestError) {
+      setRecommendations((current) => current.map((item) => item.id === post.id ? { ...item, liked: !liked, likesCount: item.likesCount + (liked ? -1 : 1) } : item));
+      notify(requestError.message);
+    }
+  }
+
+  async function toggleSave(post) {
+    const saved = !post.saved;
+    setRecommendations((current) => current.map((item) => item.id === post.id ? { ...item, saved } : item));
+    try {
+      await api(`/api/recommendations/${post.id}/save`, { method: saved ? 'POST' : 'DELETE', session });
+    } catch (requestError) {
+      setRecommendations((current) => current.map((item) => item.id === post.id ? { ...item, saved: !saved } : item));
+      notify(requestError.message);
+    }
+  }
+
+  if (state === 'loading') return <div className="skeleton-card" aria-label="Loading your following page" />;
   if (state === 'signed-out') return <div className="empty-state"><div className="empty-icon"><Icon name="users" /></div><h3>Build your music circle</h3><p>Log in to see recommendations from the listeners you follow.</p><Link to="/login" className="button button-primary">Log in</Link></div>;
   if (state === 'preview') return <><ConfigNotice config={config} /><div className="empty-state"><h3>Connect to follow listeners</h3><p>Your following list will appear when the community database is connected.</p></div></>;
-  if (state === 'error') return <div className="inline-error" role="alert"><strong>Couldn’t load your following list.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>;
+  if (state === 'error') return <div className="inline-error" role="alert"><strong>Couldn’t load your following activity.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>;
   return (
     <>
-      <SectionHeading eyebrow="YOUR MUSIC CIRCLE" title="Following" description="Listeners whose song recommendations you want to keep up with." />
-      {profiles.length === 0
-        ? <div className="empty-state"><div className="empty-icon"><Icon name="users" /></div><h3>Your music circle is still growing.</h3><p>Search for a listener by username and follow them to see them here.</p><Link to="/search?type=people" className="button button-primary">Find people</Link></div>
-        : <div className="followed-list">{profiles.map((person) => <Link className="followed-person" to={`/users/${encodeURIComponent(person.username)}`} key={person.id}><Avatar profile={person} /><span className="followed-person-info"><strong>@{person.username}</strong><small>{person.bio || 'Music lover'}</small></span><Icon name="arrow" size={17} /></Link>)}</div>}
+      <SectionHeading eyebrow="YOUR MUSIC CIRCLE" title="Following" description="Recent recommendations from the listeners you follow." />
+      <div className="search-tabs" role="tablist" aria-label="Following views">
+        <button id="following-recommendations-tab" type="button" role="tab" aria-selected={tab === 'recommendations'} aria-controls="following-recommendations-panel" className={`search-tab ${tab === 'recommendations' ? 'active' : ''}`} onClick={() => setTab('recommendations')}>Recommendations</button>
+        <button id="following-people-tab" type="button" role="tab" aria-selected={tab === 'people'} aria-controls="following-people-panel" className={`search-tab ${tab === 'people' ? 'active' : ''}`} onClick={() => setTab('people')}>People you follow</button>
+      </div>
+      {tab === 'recommendations' && <section id="following-recommendations-panel" role="tabpanel" aria-labelledby="following-recommendations-tab">
+        {recommendations.length === 0
+          ? <div className="empty-state"><div className="empty-icon"><Icon name="music" /></div><h3>{profiles.length ? 'No recommendations from your circle yet.' : 'Your music circle is still growing.'}</h3><p>{profiles.length ? 'New song picks from people you follow will appear here.' : 'Find listeners to follow and their recommendations will show up here.'}</p><Link to="/search?type=people" className="button button-primary">Find people</Link></div>
+          : recommendations.map((post) => <RecommendationCard key={post.id} post={post} onLike={() => toggleLike(post)} onSave={() => toggleSave(post)} />)}
+      </section>}
+      {tab === 'people' && <section id="following-people-panel" role="tabpanel" aria-labelledby="following-people-tab">
+        {profiles.length === 0
+          ? <div className="empty-state"><div className="empty-icon"><Icon name="users" /></div><h3>You’re not following anyone yet.</h3><p>Search for a listener by username to start building your music circle.</p><Link to="/search?type=people" className="button button-primary">Find people</Link></div>
+          : <div className="followed-list">{profiles.map((person) => <Link className="followed-person" to={`/users/${encodeURIComponent(person.username)}`} key={person.id}><Avatar profile={person} /><span className="followed-person-info"><strong>@{person.username}</strong><small>{person.bio || 'Music lover'}</small></span><Icon name="arrow" size={17} /></Link>)}</div>}
+      </section>}
     </>
   );
 }
