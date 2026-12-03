@@ -17,7 +17,7 @@ Start the app:
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). Without Supabase credentials the community feed runs in clearly labelled preview mode and the public iTunes song search remains available. Account and write actions report that backend setup is required.
+Open [http://localhost:3000](http://localhost:3000). Song search combines iTunes, Deezer, and MusicBrainz results, removing duplicate recordings. Without Supabase credentials the community feed runs in clearly labelled preview mode; account and write actions report that backend setup is required.
 
 Build and run the production app:
 

@@ -12,6 +12,9 @@ const isProduction = process.env.NODE_ENV === 'production';
 const supabaseUrl = process.env.SUPABASE_URL?.replace(/\/+$/, '');
 const supabaseKey = process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY;
 const supabaseConfigured = Boolean(supabaseUrl && supabaseKey);
+const musicBrainzUserAgent = 'SoundCircle/0.1.0 (https://github.com/chi-264/SoundCircle)';
+let musicBrainzQueue = Promise.resolve();
+let lastMusicBrainzRequestAt = 0;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -158,16 +161,8 @@ function recommendationSelect() {
 
 async function lookupItunesSong(providerId) {
   const query = new URLSearchParams({ id: providerId, entity: 'song' });
-  let response;
-  try {
-    response = await fetch(`https://itunes.apple.com/lookup?${query}`);
-  } catch {
-    throw new HttpError(502, 'The music catalog is temporarily unavailable. Please try again.');
-  }
-  const data = await readResponse(response);
-  if (!response.ok || !Array.isArray(data?.results)) {
-    throw new HttpError(502, 'The selected song could not be verified with the music catalog.');
-  }
+  const data = await catalogJson(`https://itunes.apple.com/lookup?${query}`, 'iTunes');
+  if (!Array.isArray(data?.results)) throw new HttpError(502, 'The selected song could not be verified with iTunes.');
   const track = data.results.find((item) => item.wrapperType === 'track' && item.kind === 'song' && String(item.trackId) === providerId);
   if (!track?.trackName) throw new HttpError(400, 'That song is no longer available in the catalog. Search again to choose a current result.');
   return {
@@ -179,6 +174,187 @@ async function lookupItunesSong(providerId) {
     release_date: track.releaseDate ? track.releaseDate.slice(0, 10) : null,
     artwork_url: track.artworkUrl100 ? track.artworkUrl100.replace('100x100bb', '300x300bb') : null,
   };
+}
+
+async function catalogJson(url, provider, headers = {}) {
+  let response;
+  try {
+    response = await fetch(url, {
+      headers: { accept: 'application/json', ...headers },
+      signal: AbortSignal.timeout(6000),
+    });
+  } catch {
+    throw new HttpError(502, `${provider} is temporarily unavailable.`);
+  }
+  const data = await readResponse(response);
+  if (!response.ok || data?.error) throw new HttpError(502, `${provider} is temporarily unavailable.`);
+  return data;
+}
+
+function musicBrainzJson(url) {
+  // MusicBrainz limits requests by source IP, so serialize them to about one per second.
+  const request = musicBrainzQueue.then(async () => {
+    const delay = Math.max(0, 1050 - (Date.now() - lastMusicBrainzRequestAt));
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    lastMusicBrainzRequestAt = Date.now();
+    return catalogJson(url, 'MusicBrainz', { 'User-Agent': musicBrainzUserAgent });
+  });
+  musicBrainzQueue = request.then(() => undefined, () => undefined);
+  return request;
+}
+
+function normalizedCatalogDate(value) {
+  const match = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/.exec(String(value || '').slice(0, 10));
+  if (!match) return null;
+  return `${match[1]}-${match[2] || '01'}-${match[3] || '01'}`;
+}
+
+function musicBrainzArtistName(credits) {
+  return (credits || [])
+    .map((credit) => {
+      if (typeof credit === 'string') return credit;
+      return `${credit.name || credit.artist?.name || ''}${credit.joinphrase || ''}`;
+    })
+    .join('')
+    .trim();
+}
+
+function normalizeCatalogText(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^\p{Letter}\p{Number}]+/gu, ' ')
+    .trim();
+}
+
+function mergeCatalogSongs(providerResults) {
+  const songs = [];
+  const byIdentity = new Map();
+  for (const result of providerResults.flat()) {
+    const title = normalizeCatalogText(result.title);
+    const artist = normalizeCatalogText(result.artist);
+    const key = title && artist ? `${title}|${artist}` : `${result.provider}:${result.providerId}`;
+    const group = byIdentity.get(key) || [];
+    const duplicate = group.find((song) => (
+      !song.durationMs || !result.durationMs || Math.abs(song.durationMs - result.durationMs) <= 5000
+    ));
+    if (duplicate) {
+      duplicate.sources = [...new Set([...duplicate.sources, ...result.sources])];
+      duplicate.artworkUrl ||= result.artworkUrl;
+      duplicate.album ||= result.album;
+      duplicate.releaseDate ||= result.releaseDate;
+      duplicate.genre ||= result.genre;
+      continue;
+    }
+    group.push(result);
+    byIdentity.set(key, group);
+    songs.push(result);
+  }
+  return songs;
+}
+
+async function searchItunesSongs(term) {
+  const query = new URLSearchParams({ term, entity: 'song', limit: '20', media: 'music' });
+  const data = await catalogJson(`https://itunes.apple.com/search?${query}`, 'iTunes');
+  if (!Array.isArray(data?.results)) throw new HttpError(502, 'iTunes is temporarily unavailable.');
+  return data.results
+    .filter((item) => item.wrapperType === 'track' && item.kind === 'song' && item.trackId && item.trackName)
+    .map((item) => ({
+      provider: 'itunes',
+      providerId: String(item.trackId),
+      title: item.trackName,
+      artist: item.artistName || '',
+      album: item.collectionName || '',
+      artworkUrl: (item.artworkUrl100 || '').replace('100x100bb', '300x300bb'),
+      releaseDate: normalizedCatalogDate(item.releaseDate),
+      durationMs: item.trackTimeMillis || null,
+      genre: item.primaryGenreName || '',
+      sources: ['iTunes'],
+    }));
+}
+
+async function searchDeezerSongs(term) {
+  const query = new URLSearchParams({ q: term, limit: '20' });
+  const data = await catalogJson(`https://api.deezer.com/search/track?${query}`, 'Deezer');
+  if (!Array.isArray(data?.data)) throw new HttpError(502, 'Deezer is temporarily unavailable.');
+  return data.data
+    .filter((track) => track.id && track.title)
+    .map((track) => ({
+      provider: 'deezer',
+      providerId: String(track.id),
+      title: track.title,
+      artist: track.artist?.name || '',
+      album: track.album?.title || '',
+      artworkUrl: track.album?.cover_xl || track.album?.cover_big || track.album?.cover_medium || '',
+      releaseDate: normalizedCatalogDate(track.release_date || track.album?.release_date),
+      durationMs: track.duration ? track.duration * 1000 : null,
+      genre: '',
+      sources: ['Deezer'],
+    }));
+}
+
+async function searchMusicBrainzSongs(term) {
+  const query = new URLSearchParams({ query: term, fmt: 'json', limit: '20' });
+  const data = await musicBrainzJson(`https://musicbrainz.org/ws/2/recording/?${query}`);
+  if (!Array.isArray(data?.recordings)) throw new HttpError(502, 'MusicBrainz is temporarily unavailable.');
+  return data.recordings
+    .filter((recording) => recording.id && recording.title)
+    .map((recording) => ({
+      provider: 'musicbrainz',
+      providerId: recording.id,
+      title: recording.title,
+      artist: musicBrainzArtistName(recording['artist-credit']),
+      album: recording.releases?.[0]?.title || '',
+      artworkUrl: '',
+      releaseDate: normalizedCatalogDate(recording['first-release-date'] || recording.releases?.[0]?.date),
+      durationMs: recording.length || null,
+      genre: '',
+      sources: ['MusicBrainz'],
+    }));
+}
+
+async function lookupDeezerSong(providerId) {
+  const data = await catalogJson(`https://api.deezer.com/track/${providerId}`, 'Deezer');
+  if (String(data?.id) !== providerId || !data.title) {
+    throw new HttpError(400, 'That song is no longer available in Deezer. Search again to choose a current result.');
+  }
+  return {
+    provider: 'deezer',
+    provider_id: providerId,
+    title: data.title,
+    artist: data.artist?.name || null,
+    album: data.album?.title || null,
+    release_date: normalizedCatalogDate(data.release_date),
+    artwork_url: data.album?.cover_xl || data.album?.cover_big || data.album?.cover_medium || null,
+  };
+}
+
+async function lookupMusicBrainzSong(providerId) {
+  const query = new URLSearchParams({ fmt: 'json', inc: 'artists releases', limit: '5' });
+  const recording = await musicBrainzJson(`https://musicbrainz.org/ws/2/recording/${providerId}?${query}`);
+  if (recording?.id !== providerId || !recording.title) {
+    throw new HttpError(400, 'That song is no longer available in MusicBrainz. Search again to choose a current result.');
+  }
+  const release = recording.releases?.find((item) => item.status === 'Official') || recording.releases?.[0];
+  const artist = musicBrainzArtistName(recording['artist-credit'] || release?.['artist-credit']);
+  return {
+    provider: 'musicbrainz',
+    provider_id: providerId,
+    title: recording.title,
+    artist: artist || null,
+    album: release?.title || null,
+    release_date: normalizedCatalogDate(recording['first-release-date'] || release?.date),
+    artwork_url: null,
+  };
+}
+
+async function lookupCatalogSong(provider, providerId) {
+  if (provider === 'itunes') return lookupItunesSong(providerId);
+  if (provider === 'deezer') return lookupDeezerSong(providerId);
+  if (provider === 'musicbrainz') return lookupMusicBrainzSong(providerId);
+  throw new HttpError(400, 'Select a song from the search results.');
 }
 
 app.get('/api/config', (_req, res) => {
@@ -246,30 +422,22 @@ app.get('/api/music/search', async (req, res, next) => {
     if (term.length < 2) throw new HttpError(400, 'Enter at least 2 characters to search.');
     if (term.length > 100) throw new HttpError(400, 'Search must be 100 characters or fewer.');
 
-    const query = new URLSearchParams({ term, entity: 'song', limit: '20', media: 'music' });
-    let response;
-    try {
-      response = await fetch(`https://itunes.apple.com/search?${query}`);
-    } catch {
-      throw new HttpError(502, 'The music catalog is temporarily unavailable. Please try again.');
+    const providers = [
+      { name: 'iTunes', search: searchItunesSongs },
+      { name: 'Deezer', search: searchDeezerSongs },
+      { name: 'MusicBrainz', search: searchMusicBrainzSongs },
+    ];
+    const results = await Promise.allSettled(providers.map(({ search }) => search(term)));
+    const availableResults = [];
+    const warnings = [];
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') availableResults.push(result.value);
+      else warnings.push(providers[index].name);
+    });
+    if (!availableResults.length) {
+      throw new HttpError(502, 'All song catalogs are temporarily unavailable. Please try again.');
     }
-    const data = await readResponse(response);
-    if (!response.ok || !Array.isArray(data?.results)) {
-      throw new HttpError(502, 'The music catalog is temporarily unavailable. Please try again.');
-    }
-    const songs = data.results
-      .filter((item) => item.wrapperType === 'track' && item.kind === 'song' && item.trackId && item.trackName)
-      .map((item) => ({
-        provider: 'itunes',
-        providerId: String(item.trackId),
-        title: item.trackName,
-        artist: item.artistName || '',
-        album: item.collectionName || '',
-        artworkUrl: (item.artworkUrl100 || '').replace('100x100bb', '300x300bb'),
-        releaseDate: item.releaseDate ? item.releaseDate.slice(0, 10) : null,
-        genre: item.primaryGenreName || '',
-      }));
-    res.json({ songs });
+    res.json({ songs: mergeCatalogSongs(availableResults), warnings });
   } catch (error) {
     next(error);
   }
@@ -317,18 +485,23 @@ app.post('/api/recommendations', async (req, res, next) => {
   try {
     const { token, user } = await authenticatedUser(req);
     const { song, explanation } = req.body || {};
-    if (!song || song.provider !== 'itunes' || !/^\d+$/.test(String(song.providerId || ''))) {
+    const provider = String(song?.provider || '');
+    const providerId = String(song?.providerId || '');
+    const validProviderId = provider === 'itunes' || provider === 'deezer'
+      ? /^\d+$/.test(providerId)
+      : provider === 'musicbrainz' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(providerId);
+    if (!validProviderId) {
       throw new HttpError(400, 'Select a song from the music search results.');
     }
     if (typeof explanation !== 'string' || explanation.trim().length < 8 || explanation.length > 1000) {
       throw new HttpError(400, 'Add a personal explanation between 8 and 1,000 characters.');
     }
-    const verifiedSong = await lookupItunesSong(String(song.providerId));
+    const verifiedSong = await lookupCatalogSong(provider, providerId);
 
     const songQuery = new URLSearchParams({
       select: 'id',
-      provider: 'eq.itunes',
-      provider_id: `eq.${song.providerId}`,
+      provider: `eq.${verifiedSong.provider}`,
+      provider_id: `eq.${verifiedSong.provider_id}`,
       limit: '1',
     });
     let catalogSong = (await supabaseRequest(`/rest/v1/songs?${songQuery}`, { token }))?.[0];

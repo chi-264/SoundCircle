@@ -624,6 +624,7 @@ function SearchPage({ initialQuery, initialMode, config, session, profile, notif
   const searchType = initialMode === 'people' ? 'people' : 'songs';
   const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState([]);
+  const [providerWarnings, setProviderWarnings] = useState([]);
   const [people, setPeople] = useState([]);
   const [state, setState] = useState(initialQuery ? 'loading' : 'idle');
   const [error, setError] = useState('');
@@ -635,6 +636,7 @@ function SearchPage({ initialQuery, initialMode, config, session, profile, notif
       ? /^[a-zA-Z0-9_]{2,24}$/.test(value)
       : value.length >= 2 && value.length <= 100;
     if (!valid) {
+      setProviderWarnings([]);
       setError(searchType === 'people'
         ? 'Use 2–24 letters, numbers, or underscores to search.'
         : 'Enter 2–100 characters to search.');
@@ -643,6 +645,7 @@ function SearchPage({ initialQuery, initialMode, config, session, profile, notif
     }
     setState('loading');
     setError('');
+    setProviderWarnings([]);
     setSearched(value);
     try {
       if (searchType === 'people') {
@@ -651,6 +654,7 @@ function SearchPage({ initialQuery, initialMode, config, session, profile, notif
       } else {
         const data = await api(`/api/music/search?q=${encodeURIComponent(value)}`);
         setResults(data.songs);
+        setProviderWarnings(data.warnings || []);
       }
       setState('ready');
     } catch (requestError) {
@@ -688,15 +692,16 @@ function SearchPage({ initialQuery, initialMode, config, session, profile, notif
         <button className="button button-primary" type="submit" disabled={state === 'loading'}>{state === 'loading' ? 'Searching…' : 'Search'}</button>
       </form>
       {searched && state === 'ready' && <div className="results-caption">{searchType === 'people' ? 'LISTENERS' : 'SONGS'} MATCHING <strong>“{searched}”</strong><span>{searchType === 'people' ? people.length : results.length} results</span></div>}
+      {searchType === 'songs' && providerWarnings.length > 0 && <p className="helper-note" role="status">Temporarily unavailable: {providerWarnings.join(', ')}. Showing results from other catalogs.</p>}
       {state === 'idle' && searchType === 'songs' && <div className="search-welcome"><div className="search-welcome-icon"><Icon name="music" size={28} /></div><h3>What song is on your mind?</h3><p>Artist and album searches find songs for you to recommend.</p><div className="search-suggestions"><span>Try</span>{['Space Song', 'Laufey', 'Dream Pop'].map((term) => <button key={term} type="button" onClick={() => { setQuery(term); runSearch(term); }}>{term}</button>)}</div></div>}
       {state === 'idle' && searchType === 'people' && <div className="search-welcome"><div className="search-welcome-icon"><Icon name="users" size={28} /></div><h3>Find your music people</h3><p>Search for a username to view a listener’s profile and follow them.</p></div>}
       {state === 'loading' && <div className="search-results-list"><div className="skeleton-result" /><div className="skeleton-result" /><div className="skeleton-result" /></div>}
       {state === 'error' && <div className="inline-error" role="alert"><strong>Search didn’t work.</strong><span>{error}</span></div>}
       {state === 'ready' && searchType === 'songs' && results.length === 0 && <div className="empty-state compact"><div className="empty-icon"><Icon name="search" /></div><h3>No songs found</h3><p>Try a different title, artist, or album name.</p></div>}
-      {state === 'ready' && searchType === 'songs' && results.length > 0 && <div className="search-results-list">{results.map((song) => <SongResult key={song.providerId} song={song} onRecommend={() => recommend(song)} />)}</div>}
+      {state === 'ready' && searchType === 'songs' && results.length > 0 && <div className="search-results-list">{results.map((song) => <SongResult key={`${song.provider}:${song.providerId}`} song={song} onRecommend={() => recommend(song)} />)}</div>}
       {state === 'ready' && searchType === 'people' && people.length === 0 && <div className="empty-state compact"><div className="empty-icon"><Icon name="users" /></div><h3>No listeners found</h3><p>Try another username.</p></div>}
       {state === 'ready' && searchType === 'people' && people.length > 0 && <div className="people-results">{people.map((person) => <article className="person-result" key={person.id}><Link to={`/users/${encodeURIComponent(person.username)}`} className="person-result-link"><Avatar profile={person} /><span><strong>@{person.username}{person.id === profile?.id ? ' (you)' : ''}</strong><small>{person.bio || 'Music lover'}</small></span></Link>{person.id !== profile?.id && <FollowButton username={person.username} session={session} notify={notify} />}</article>)}</div>}
-      {searchType === 'songs' && !config?.supabaseConfigured && <p className="helper-note">Song search uses the public iTunes Search API. Recommendations need Supabase setup.</p>}
+      {searchType === 'songs' && !config?.supabaseConfigured && <p className="helper-note">Song search combines the public iTunes, Deezer, and MusicBrainz catalogs. Recommendations need Supabase setup.</p>}
       {searchType === 'people' && !session && state === 'ready' && <p className="helper-note">Browse listeners while signed out; log in to follow them.</p>}
     </>
   );
@@ -706,7 +711,7 @@ function SongResult({ song, onRecommend }) {
   return (
     <article className="song-result">
       <Artwork className="song-result-artwork" src={song.artworkUrl} alt={`${song.title} artwork`} />
-      <div className="song-result-info"><h3>{song.title}</h3><p>{song.artist || 'Artist unavailable'}{song.album ? ` · ${song.album}` : ''}</p>{song.releaseDate && <span>{new Date(song.releaseDate).getFullYear()}</span>}</div>
+      <div className="song-result-info"><h3>{song.title}</h3><p>{song.artist || 'Artist unavailable'}{song.album ? ` · ${song.album}` : ''}</p>{song.releaseDate && <span>{new Date(song.releaseDate).getFullYear()}</span>}{song.sources?.length > 1 && <span>Matched by {song.sources.join(', ')}</span>}</div>
       <button type="button" className="button button-secondary button-small" onClick={onRecommend}><Icon name="plus" size={16} /> Recommend</button>
     </article>
   );
@@ -715,6 +720,7 @@ function SongResult({ song, onRecommend }) {
 function CreatePage({ config, session, notify }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
+  const [providerWarnings, setProviderWarnings] = useState([]);
   const [selected, setSelected] = useState(null);
   const [explanation, setExplanation] = useState('');
   const [searchState, setSearchState] = useState('idle');
@@ -734,12 +740,15 @@ function CreatePage({ config, session, notify }) {
   async function search(event) {
     event?.preventDefault();
     const term = query.trim();
+    setProviderWarnings([]);
     if (term.length < 2) { setSearchError('Enter at least 2 characters to search.'); return; }
     setSearchState('loading');
     setSearchError('');
+    setProviderWarnings([]);
     try {
       const data = await api(`/api/music/search?q=${encodeURIComponent(term)}`);
       setResults(data.songs);
+      setProviderWarnings(data.warnings || []);
       setSearchState('ready');
     } catch (error) {
       setSearchError(error.message);
@@ -780,7 +789,8 @@ function CreatePage({ config, session, notify }) {
           </div>}
           {searchError && <p className="form-error">{searchError}</p>}
           {!selected && searchState === 'ready' && results.length === 0 && <p className="empty-inline">No songs found. Try another search.</p>}
-          {!selected && results.length > 0 && <div className="choose-song-list">{results.slice(0, 6).map((song) => <button type="button" className="choose-song-row" key={song.providerId} onClick={() => setSelected(song)}>{song.artworkUrl ? <img src={song.artworkUrl} alt="" /> : <span className="song-result-placeholder"><Icon name="music" /></span>}<span className="choose-song-copy"><strong>{song.title}</strong><small>{song.artist}{song.album ? ` · ${song.album}` : ''}</small></span><span className="choose-add"><Icon name="plus" size={18} /></span></button>)}</div>}
+          {!selected && providerWarnings.length > 0 && <p className="helper-note" role="status">Temporarily unavailable: {providerWarnings.join(', ')}. Showing results from other catalogs.</p>}
+          {!selected && results.length > 0 && <div className="choose-song-list">{results.slice(0, 6).map((song) => <button type="button" className="choose-song-row" key={`${song.provider}:${song.providerId}`} onClick={() => setSelected(song)}>{song.artworkUrl ? <img src={song.artworkUrl} alt="" /> : <span className="song-result-placeholder"><Icon name="music" /></span>}<span className="choose-song-copy"><strong>{song.title}</strong><small>{song.artist}{song.album ? ` · ${song.album}` : ''}</small></span><span className="choose-add"><Icon name="plus" size={18} /></span></button>)}</div>}
           {selected && <div className="selected-song">
             <Artwork className="selected-cover" src={selected.artworkUrl} alt={`${selected.title} artwork`} />
             <div><span className="eyebrow">YOUR SONG PICK</span><h3>{selected.title}</h3><p>{selected.artist}{selected.album ? ` · ${selected.album}` : ''}</p></div>
