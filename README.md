@@ -56,3 +56,5 @@ User following, username search, and saved recommendations are Should-have featu
 ## Personalized discovery
 
 The Home feed includes For You and Latest views. For You uses a rule-based ranking from a user's favorite genres, artists in their liked and saved recommendations, followed listeners, and community engagement, with a small artist-diversity preference. Profile owners can choose up to eight favorite genres; available iTunes genre metadata is stored with new catalog songs and shown on song cards. Genre matching is best-effort where a catalog does not provide genre metadata. To keep the initial ranker bounded, it considers the latest 500 recommendations and up to 100 recent likes and saves.
+
+The Discover page adds genre filtering with Latest, Trending, and Underrated feeds. Trending counts likes and comments from the last seven days; Underrated surfaces recommendations with less engagement in that same period. Surprise me selects a random recommendation, optionally within the selected genre. Ranked and random discovery currently consider the latest 500 recommendations, and feeds load 20 results at a time.

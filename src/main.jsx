@@ -369,6 +369,8 @@ function App() {
     page = <SearchPage key={route} initialQuery={params.get('q') || ''} initialMode={pathname === '/people' ? 'people' : params.get('type')} {...pageProps} />;
   } else if (pathname === '/create') {
     page = <CreatePage {...pageProps} />;
+  } else if (pathname === '/discover') {
+    page = <DiscoverPage {...pageProps} />;
   } else if (pathname === '/following') {
     page = <FollowingPage {...pageProps} />;
   } else if (pathname === '/saved') {
@@ -429,6 +431,7 @@ function AppShell({ children, profile, session, onLogout }) {
         <div className="sidebar-label">YOUR SPACE</div>
         <nav className="side-nav" aria-label="Main navigation">
           <Link to="/home" className={window.location.pathname === '/home' ? 'nav-item active' : 'nav-item'}><Icon name="home" />Home</Link>
+          <Link to="/discover" className={window.location.pathname === '/discover' ? 'nav-item active' : 'nav-item'}><Icon name="music" />Discover</Link>
           <Link to="/search" className={window.location.pathname === '/search' || window.location.pathname === '/people' ? 'nav-item active' : 'nav-item'}><Icon name="search" />Search</Link>
           <Link to="/following" className={window.location.pathname === '/following' ? 'nav-item active' : 'nav-item'}><Icon name="users" />Following</Link>
           <Link to="/saved" className={window.location.pathname === '/saved' ? 'nav-item active' : 'nav-item'}><Icon name="bookmark" />Saved songs</Link>
@@ -489,10 +492,11 @@ function AppShell({ children, profile, session, onLogout }) {
 
       <nav className="mobile-nav" aria-label="Mobile navigation">
         <Link to="/home" className={window.location.pathname === '/home' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="home" size={21} /><span>Home</span></Link>
+        <Link to="/discover" className={window.location.pathname === '/discover' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="music" size={21} /><span>Discover</span></Link>
         <Link to="/search" className={window.location.pathname === '/search' || window.location.pathname === '/people' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="search" size={21} /><span>Search</span></Link>
-        <Link to="/following" className={window.location.pathname === '/following' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="users" size={21} /><span>Following</span></Link>
         <Link to="/create" className="mobile-create" aria-label="Share a song"><Icon name="plus" size={23} /></Link>
-        <Link to={session ? '/profile' : '/login'} className="mobile-nav-item"><Icon name="user" size={21} /><span>Profile</span></Link>
+        <Link to="/following" className={window.location.pathname === '/following' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="users" size={21} /><span>Following</span></Link>
+        <Link to={session ? '/profile' : '/login'} className={window.location.pathname === '/profile' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="user" size={21} /><span>Profile</span></Link>
       </nav>
     </div>
   );
@@ -670,6 +674,174 @@ function CommunityPage({ config, session, notify }) {
       {(state === 'preview' || state === 'ready') && posts.map((post) => <RecommendationCard key={post.id} post={post} onLike={() => toggleLike(post)} onSave={() => toggleSave(post)} />)}
       {state === 'ready' && hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more recommendations'}</button></div>}
       {state === 'preview' && <p className="preview-caption">Sample recommendations · Preview content</p>}
+    </>
+  );
+}
+
+function DiscoverPage({ config, session, notify }) {
+  const queryKeyRef = useRef('');
+  const [sort, setSort] = useState('trending');
+  const [genre, setGenre] = useState('');
+  const [posts, setPosts] = useState([]);
+  const [state, setState] = useState('loading');
+  const [error, setError] = useState('');
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const [surprisePosts, setSurprisePosts] = useState([]);
+  const [surpriseBusy, setSurpriseBusy] = useState(false);
+  const [surpriseError, setSurpriseError] = useState('');
+  queryKeyRef.current = JSON.stringify([sort, genre, session?.access_token || '', retryCount]);
+
+  useEffect(() => {
+    if (!config) return undefined;
+    let active = true;
+    setError('');
+    setLoadingMore(false);
+    setPosts([]);
+    setHasMore(false);
+    setNextOffset(0);
+    setSurprisePosts([]);
+    setSurpriseBusy(false);
+    setSurpriseError('');
+    if (!config.supabaseConfigured) {
+      setPosts(previewPosts.map((post) => ({ ...post, preview: true })));
+      setState('preview');
+      return () => { active = false; };
+    }
+
+    setState('loading');
+    const params = new URLSearchParams({ sort, limit: '20', offset: '0' });
+    if (genre) params.set('genre', genre);
+    api(`/api/discover?${params}`, { session })
+      .then((data) => {
+        if (!active) return;
+        setPosts(data.recommendations);
+        setHasMore(Boolean(data.hasMore));
+        setNextOffset(data.nextOffset ?? data.recommendations.length);
+        setState('ready');
+      })
+      .catch((requestError) => {
+        if (active) {
+          setError(requestError.message);
+          setState('error');
+        }
+      });
+    return () => { active = false; };
+  }, [config, session, sort, genre, retryCount]);
+
+  const setAllPosts = useCallback((updater) => {
+    setPosts(updater);
+    setSurprisePosts(updater);
+  }, []);
+  const toggleSave = useRecommendationSave(setAllPosts, session, notify);
+
+  async function loadMore() {
+    const requestKey = queryKeyRef.current;
+    setLoadingMore(true);
+    try {
+      const params = new URLSearchParams({ sort, limit: '20', offset: String(nextOffset) });
+      if (genre) params.set('genre', genre);
+      const data = await api(`/api/discover?${params}`, { session });
+      if (queryKeyRef.current === requestKey) {
+        setPosts((current) => [...current, ...data.recommendations]);
+        setHasMore(Boolean(data.hasMore));
+        setNextOffset(data.nextOffset ?? (nextOffset + data.recommendations.length));
+      }
+    } catch (requestError) {
+      if (queryKeyRef.current === requestKey) notify(requestError.message);
+    } finally {
+      if (queryKeyRef.current === requestKey) setLoadingMore(false);
+    }
+  }
+
+  async function toggleLike(post) {
+    if (!session) {
+      notify('Sign in to like a recommendation.');
+      navigate('/login');
+      return;
+    }
+    const liked = !post.liked;
+    const updateLists = (updater) => {
+      setPosts((current) => current.map((item) => item.id === post.id ? updater(item) : item));
+      setSurprisePosts((current) => current.map((item) => item.id === post.id ? updater(item) : item));
+    };
+    const updateLike = (item, value) => ({
+      ...item,
+      liked: value,
+      likesCount: Math.max(0, (item.likesCount || 0) + (value ? 1 : -1)),
+    });
+    updateLists((item) => updateLike(item, liked));
+    try {
+      await api(`/api/recommendations/${post.id}/like`, { method: liked ? 'POST' : 'DELETE', session });
+    } catch (requestError) {
+      updateLists((item) => updateLike(item, !liked));
+      notify(requestError.message);
+    }
+  }
+
+  async function surpriseMe() {
+    const requestKey = queryKeyRef.current;
+    setSurpriseBusy(true);
+    setSurpriseError('');
+    setSurprisePosts([]);
+    try {
+      const params = new URLSearchParams();
+      if (genre) params.set('genre', genre);
+      const query = params.toString();
+      const data = await api(`/api/discover/random${query ? `?${query}` : ''}`, { session });
+      if (queryKeyRef.current === requestKey) {
+        setSurprisePosts(data.recommendation ? [data.recommendation] : []);
+        if (!data.recommendation) setSurpriseError('No recommendations match this genre yet.');
+      }
+    } catch (requestError) {
+      if (queryKeyRef.current === requestKey) setSurpriseError(requestError.message);
+    } finally {
+      if (queryKeyRef.current === requestKey) setSurpriseBusy(false);
+    }
+  }
+
+  const sortLabels = { trending: 'Trending', latest: 'Latest', underrated: 'Underrated' };
+
+  return (
+    <>
+      <ConfigNotice config={config} />
+      <SectionHeading
+        eyebrow="DISCOVER"
+        title="Find your next favorite"
+        description="Explore songs shared by the community, or let us pick one for you."
+        action={<button type="button" className="button button-primary discover-surprise-button" onClick={surpriseMe} disabled={state !== 'ready' || surpriseBusy}><Icon name="music" size={17} />{surpriseBusy ? 'Finding…' : 'Surprise me'}</button>}
+      />
+      <div className="discover-controls">
+        <div className="search-tabs" role="group" aria-label="Discover feed">
+          {Object.entries(sortLabels).map(([value, label]) => (
+            <button key={value} type="button" className={`search-tab${sort === value ? ' active' : ''}`} aria-pressed={sort === value} onClick={() => setSort(value)} disabled={state === 'preview'}>{label}</button>
+          ))}
+        </div>
+        <label className="discover-genre">
+          <span>Genre</span>
+          <select className="discover-genre-select" value={genre} onChange={(event) => setGenre(event.target.value)} disabled={state === 'preview'}>
+            <option value="">All genres</option>
+            {MUSIC_GENRES.map((option) => <option key={option} value={option}>{option}</option>)}
+          </select>
+        </label>
+      </div>
+
+      {surpriseBusy && <p className="discover-status" role="status">Finding a song for you…</p>}
+      {surpriseError && <p className="discover-error" role="alert">{surpriseError}</p>}
+      {surprisePosts.map((post) => <RecommendationCard key={`surprise-${post.id}`} post={post} onLike={() => toggleLike(post)} onSave={() => toggleSave(post)} />)}
+
+      <div className="feed-section-title">
+        <div><h2>{genre ? `${sortLabels[sort]} in ${genre}` : sortLabels[sort]}</h2><p>{sort === 'trending' ? 'Most liked and discussed in the last seven days.' : sort === 'underrated' ? 'Recommendations with less recent engagement, surfaced first.' : 'The newest recommendations from the community.'}</p></div>
+        {state === 'ready' && <span className="live-label"><span /> Community picks</span>}
+      </div>
+      {state === 'loading' && <div className="loading-stack" aria-label="Loading discovery recommendations"><div className="skeleton-card" /><div className="skeleton-card" /></div>}
+      {state === 'error' && <div className="inline-error" role="alert"><strong>Couldn’t load Discover.</strong><span>{error}</span><button className="button button-secondary" onClick={() => setRetryCount((count) => count + 1)}>Try again</button></div>}
+      {state === 'ready' && posts.length === 0 && <div className="empty-state"><div className="empty-icon"><Icon name="music" size={28} /></div><h3>No recommendations found.</h3><p>Try another genre, or be the first to share a song with the community.</p><Link to="/create" className="button button-primary">Recommend a song</Link></div>}
+      {(state === 'ready' || state === 'preview') && posts.map((post) => <RecommendationCard key={post.id} post={post} onLike={post.preview ? undefined : () => toggleLike(post)} onSave={post.preview ? undefined : () => toggleSave(post)} />)}
+      {state === 'ready' && hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more recommendations'}</button></div>}
+      {state === 'preview' && <p className="preview-caption">Sample recommendations · Connect Supabase to use discovery filters</p>}
     </>
   );
 }

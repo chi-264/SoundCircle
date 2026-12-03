@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { randomInt } from 'node:crypto';
 import { createServer as createViteServer } from 'vite';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -91,8 +92,10 @@ export function mergeCatalogSongs(providerResults) {
   return songs;
 }
 
-function recommendationSelect() {
-  return 'id,user_id,song_id,explanation,created_at,profiles!recommendations_user_id_fkey(username,avatar_url),songs(id,title,artist,album,release_date,artwork_url,genre),likes(user_id),comments(id)';
+function recommendationSelect({ includeInteractionDates = false } = {}) {
+  const likes = includeInteractionDates ? 'likes(user_id,created_at)' : 'likes(user_id)';
+  const comments = includeInteractionDates ? 'comments(id,created_at)' : 'comments(id)';
+  return `id,user_id,song_id,explanation,created_at,profiles!recommendations_user_id_fkey(username,avatar_url),songs(id,title,artist,album,release_date,artwork_url,genre),${likes},${comments}`;
 }
 
 function mapRecommendation(row, currentUserId) {
@@ -167,6 +170,30 @@ export function rankForYouRecommendations(rows, {
     recommendations.push(ranked.splice(diverseIndex > -1 ? diverseIndex : 0, 1)[0].row);
   }
   return recommendations;
+}
+
+export function rankDiscoveryRecommendations(rows, { sort = 'trending', now = Date.now() } = {}) {
+  const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+  const ranked = (rows || []).map((row) => {
+    const recentLikes = (row.likes || []).filter((like) => Date.parse(like.created_at || '') >= weekAgo).length;
+    const recentComments = (row.comments || []).filter((comment) => Date.parse(comment.created_at || '') >= weekAgo).length;
+    return { row, recentEngagement: recentLikes + recentComments };
+  });
+  ranked.sort((left, right) => (
+    (sort === 'underrated'
+      ? left.recentEngagement - right.recentEngagement
+      : right.recentEngagement - left.recentEngagement)
+    || Date.parse(right.row.created_at || '') - Date.parse(left.row.created_at || '')
+  ));
+  return ranked.map(({ row }) => row);
+}
+
+function parseGenreFilter(value) {
+  const genre = String(value || '').trim();
+  if (genre && !MUSIC_GENRES.includes(genre)) {
+    throw new HttpError(400, 'Choose a genre from the available list.');
+  }
+  return genre;
 }
 
 function bearerToken(req) {
@@ -615,6 +642,67 @@ export async function createApp({
         throw new HttpError(502, 'All song catalogs are temporarily unavailable. Please try again.');
       }
       res.json({ songs: mergeCatalogSongs(availableResults), warnings });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/discover', async (req, res, next) => {
+    try {
+      const { limit, offset } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 50 });
+      const sort = String(req.query.sort || 'trending');
+      if (!['latest', 'trending', 'underrated'].includes(sort)) {
+        throw new HttpError(400, 'Choose a supported discovery feed.');
+      }
+      const genre = parseGenreFilter(req.query.genre);
+      const { token, user } = await optionalAuthenticatedUser(req);
+      const query = new URLSearchParams({
+        select: recommendationSelect({ includeInteractionDates: sort !== 'latest' }),
+        order: 'created_at.desc',
+        limit: '500',
+      });
+      const rows = await supabaseRequest(`/rest/v1/recommendations?${query}`, { token });
+      const candidates = (rows || []).filter((row) => (
+        !genre || matchesFavoriteGenre(row.songs?.genre, [genre])
+      ));
+      const ranked = sort === 'latest'
+        ? candidates
+        : rankDiscoveryRecommendations(candidates, { sort });
+      const pageRows = ranked.slice(offset, offset + limit);
+      const recommendations = await hydrateRecommendations(pageRows, user?.id || null, token);
+      res.json({
+        recommendations,
+        hasMore: ranked.length > offset + pageRows.length,
+        nextOffset: offset + pageRows.length,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/discover/random', async (req, res, next) => {
+    try {
+      const genre = parseGenreFilter(req.query.genre);
+      const { token, user } = await optionalAuthenticatedUser(req);
+      const query = new URLSearchParams({
+        select: recommendationSelect(),
+        order: 'created_at.desc',
+        limit: '500',
+      });
+      const rows = await supabaseRequest(`/rest/v1/recommendations?${query}`, { token });
+      const candidates = (rows || []).filter((row) => (
+        !genre || matchesFavoriteGenre(row.songs?.genre, [genre])
+      ));
+      if (!candidates.length) {
+        res.json({ recommendation: null });
+        return;
+      }
+      const recommendation = (await hydrateRecommendations(
+        [candidates[randomInt(candidates.length)]],
+        user?.id || null,
+        token,
+      ))[0];
+      res.json({ recommendation });
     } catch (error) {
       next(error);
     }

@@ -8,6 +8,7 @@ import {
   normalizeCatalogText,
   normalizedCatalogDate,
   parsePagination,
+  rankDiscoveryRecommendations,
   rankForYouRecommendations,
   validateUuid,
 } from '../server.js';
@@ -101,6 +102,28 @@ test('mergeCatalogSongs deduplicates matching tracks and keeps distinct duration
   assert.equal(merged[1].providerId, '3');
 });
 
+test('discovery ranking counts only recent engagement and orders underrated picks first', () => {
+  const now = Date.now();
+  const recent = new Date(now - 60 * 60 * 1000).toISOString();
+  const old = new Date(now - 9 * 24 * 60 * 60 * 1000).toISOString();
+  const rows = [
+    { id: 'popular', created_at: recent, likes: [{ created_at: recent }, { created_at: recent }], comments: [] },
+    { id: 'quiet', created_at: recent, likes: [], comments: [] },
+    { id: 'old-engagement', created_at: recent, likes: [{ created_at: old }], comments: [{ created_at: old }] },
+  ];
+
+  assert.deepEqual(rankDiscoveryRecommendations(rows, { sort: 'trending', now }).map((row) => row.id), [
+    'popular',
+    'quiet',
+    'old-engagement',
+  ]);
+  assert.deepEqual(rankDiscoveryRecommendations(rows, { sort: 'underrated', now }).map((row) => row.id), [
+    'quiet',
+    'old-engagement',
+    'popular',
+  ]);
+});
+
 test('music search merges providers and returns partial warnings', async () => {
   const server = await startTestServer(async (url) => {
     if (url.startsWith('https://itunes.apple.com/search')) {
@@ -147,6 +170,65 @@ test('music search merges providers and returns partial warnings', async () => {
     assert.equal(data.songs.length, 1);
     assert.deepEqual(data.songs[0].sources, ['iTunes', 'MusicBrainz']);
     assert.deepEqual(data.warnings, ['Deezer']);
+  } finally {
+    await server.close();
+  }
+});
+
+test('Discover filters by genre, paginates ranked results, and random picks honor the genre', async () => {
+  const recent = new Date().toISOString();
+  const recommendations = [
+    {
+      id: 'pop-popular',
+      user_id: 'user-1',
+      explanation: 'A pop pick',
+      created_at: recent,
+      profiles: { username: 'listener' },
+      songs: { title: 'Pop Song', artist: 'Pop Artist', genre: 'Pop' },
+      likes: [{ user_id: 'user-2', created_at: recent }],
+      comments: [],
+    },
+    {
+      id: 'pop-quiet',
+      user_id: 'user-2',
+      explanation: 'Another pop pick',
+      created_at: recent,
+      profiles: { username: 'listener2' },
+      songs: { title: 'Quiet Pop Song', artist: 'Pop Artist', genre: 'Pop' },
+      likes: [],
+      comments: [],
+    },
+    {
+      id: 'jazz-pick',
+      user_id: 'user-3',
+      explanation: 'A jazz pick',
+      created_at: recent,
+      profiles: { username: 'listener3' },
+      songs: { title: 'Jazz Song', artist: 'Jazz Artist', genre: 'Jazz' },
+      likes: [],
+      comments: [],
+    },
+  ];
+  const server = await startTestServer(async (url) => {
+    if (url.startsWith('https://test.supabase.co/rest/v1/recommendations?')) return jsonResponse(recommendations);
+    return jsonResponse([]);
+  });
+
+  try {
+    const response = await fetch(`${server.baseUrl}/api/discover?sort=trending&genre=Pop&limit=1&offset=0`);
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.deepEqual(data.recommendations.map((row) => row.id), ['pop-popular']);
+    assert.equal(data.hasMore, true);
+    assert.equal(data.nextOffset, 1);
+
+    const randomResponse = await fetch(`${server.baseUrl}/api/discover/random?genre=Jazz`);
+    assert.equal(randomResponse.status, 200);
+    const randomData = await randomResponse.json();
+    assert.equal(randomData.recommendation.id, 'jazz-pick');
+
+    const invalidGenre = await fetch(`${server.baseUrl}/api/discover?genre=not-a-genre`);
+    assert.equal(invalidGenre.status, 400);
   } finally {
     await server.close();
   }
