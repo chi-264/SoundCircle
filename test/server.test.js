@@ -1,0 +1,356 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  HttpError,
+  chunkArray,
+  createApp,
+  mergeCatalogSongs,
+  normalizeCatalogText,
+  normalizedCatalogDate,
+  parsePagination,
+  validateUuid,
+} from '../server.js';
+
+function jsonResponse(body, { status = 200, headers = {} } = {}) {
+  return new Response(body === null ? null : JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json', ...headers },
+  });
+}
+
+async function startTestServer(fetchFn) {
+  const app = await createApp({
+    supabaseUrl: 'https://test.supabase.co',
+    supabaseKey: 'test-anon-key',
+    serveFrontend: false,
+    fetchFn,
+    musicBrainzMinIntervalMs: 0,
+  });
+  const server = await new Promise((resolve) => {
+    const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
+  });
+  const address = server.address();
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    close: () => new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+  };
+}
+
+test('helper utilities validate, chunk, and normalize catalog metadata', () => {
+  assert.throws(() => validateUuid('not-a-uuid'), HttpError);
+  assert.doesNotThrow(() => validateUuid('123e4567-e89b-12d3-a456-426614174000'));
+
+  assert.deepEqual(parsePagination({ limit: '10', offset: '20' }), { limit: 10, offset: 20 });
+  assert.throws(() => parsePagination({ limit: '0' }), HttpError);
+  assert.throws(() => parsePagination({ offset: '-1' }), HttpError);
+
+  assert.deepEqual(chunkArray([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  assert.equal(normalizedCatalogDate('2023'), '2023-01-01');
+  assert.equal(normalizedCatalogDate('2023-05-11T00:00:00Z'), '2023-05-11');
+  assert.equal(normalizedCatalogDate('invalid'), null);
+  assert.equal(normalizeCatalogText('Café & Déjà Vu!'), 'cafe and deja vu');
+});
+
+test('mergeCatalogSongs deduplicates matching tracks and keeps distinct durations separate', () => {
+  const merged = mergeCatalogSongs([
+    [
+      {
+        provider: 'itunes',
+        providerId: '1',
+        title: 'Space Song',
+        artist: 'Beach House',
+        album: 'Depression Cherry',
+        artworkUrl: 'https://img/space.jpg',
+        releaseDate: '2015-08-28',
+        durationMs: 320000,
+        genre: 'Dream Pop',
+        sources: ['iTunes'],
+      },
+    ],
+    [
+      {
+        provider: 'deezer',
+        providerId: '2',
+        title: 'Space Song',
+        artist: 'Beach House',
+        album: '',
+        artworkUrl: '',
+        releaseDate: null,
+        durationMs: 321500,
+        genre: '',
+        sources: ['Deezer'],
+      },
+      {
+        provider: 'deezer',
+        providerId: '3',
+        title: 'Space Song',
+        artist: 'Beach House',
+        album: 'Live Session',
+        artworkUrl: '',
+        releaseDate: null,
+        durationMs: 360000,
+        genre: '',
+        sources: ['Deezer'],
+      },
+    ],
+  ]);
+
+  assert.equal(merged.length, 2);
+  assert.deepEqual(merged[0].sources, ['iTunes', 'Deezer']);
+  assert.equal(merged[1].providerId, '3');
+});
+
+test('music search merges providers and returns partial warnings', async () => {
+  const server = await startTestServer(async (url) => {
+    if (url.startsWith('https://itunes.apple.com/search')) {
+      return jsonResponse({
+        results: [
+          {
+            wrapperType: 'track',
+            kind: 'song',
+            trackId: 101,
+            trackName: 'Space Song',
+            artistName: 'Beach House',
+            collectionName: 'Depression Cherry',
+            artworkUrl100: 'https://img/100x100bb.jpg',
+            releaseDate: '2015-08-28T07:00:00Z',
+            trackTimeMillis: 320000,
+            primaryGenreName: 'Alternative',
+          },
+        ],
+      });
+    }
+    if (url.startsWith('https://api.deezer.com/search/track')) {
+      return jsonResponse({ error: { message: 'rate limit' } }, { status: 503 });
+    }
+    if (url.startsWith('https://musicbrainz.org/ws/2/recording/')) {
+      return jsonResponse({
+        recordings: [
+          {
+            id: '123e4567-e89b-12d3-a456-426614174000',
+            title: 'Space Song',
+            length: 320500,
+            'artist-credit': [{ name: 'Beach House' }],
+            releases: [{ title: 'Depression Cherry', date: '2015-08-28' }],
+          },
+        ],
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  try {
+    const res = await fetch(`${server.baseUrl}/api/music/search?q=Space%20Song`);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.songs.length, 1);
+    assert.deepEqual(data.songs[0].sources, ['iTunes', 'MusicBrainz']);
+    assert.deepEqual(data.warnings, ['Deezer']);
+  } finally {
+    await server.close();
+  }
+});
+
+test('public feed paginates and ignores stale bearer tokens instead of failing with 401', async () => {
+  const server = await startTestServer(async (url, init = {}) => {
+    if (url === 'https://test.supabase.co/auth/v1/user') {
+      return jsonResponse({ message: 'invalid JWT' }, { status: 401 });
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/recommendations?')) {
+      assert.equal(init.headers.authorization, 'Bearer test-anon-key');
+      return jsonResponse([
+        {
+          id: '11111111-1111-1111-1111-111111111111',
+          user_id: 'user-1',
+          song_id: 'song-1',
+          explanation: 'First great track',
+          created_at: '2026-12-03T10:00:00Z',
+          profiles: { username: 'alice', avatar_url: null },
+          songs: { id: 'song-1', title: 'Song A', artist: 'Artist A' },
+          likes: [{ user_id: 'user-2' }],
+          comments: [{ id: 'c-1' }],
+        },
+        {
+          id: '22222222-2222-2222-2222-222222222222',
+          user_id: 'user-2',
+          song_id: 'song-2',
+          explanation: 'Second great track',
+          created_at: '2026-12-03T09:00:00Z',
+          profiles: { username: 'bob', avatar_url: null },
+          songs: { id: 'song-2', title: 'Song B', artist: 'Artist B' },
+          likes: [],
+          comments: [],
+        },
+      ]);
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  try {
+    const res = await fetch(`${server.baseUrl}/api/recommendations?limit=1&offset=0`, {
+      headers: { authorization: 'Bearer expired.jwt.token' },
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.recommendations.length, 1);
+    assert.equal(data.hasMore, true);
+    assert.equal(data.nextOffset, 1);
+    assert.equal(data.recommendations[0].liked, false);
+  } finally {
+    await server.close();
+  }
+});
+
+test('recommendation and comment edit/delete enforce ownership and validation', async () => {
+  const recId = '11111111-1111-1111-1111-111111111111';
+  const commentId = '22222222-2222-2222-2222-222222222222';
+  const server = await startTestServer(async (url, init = {}) => {
+    if (url === 'https://test.supabase.co/auth/v1/user') {
+      return jsonResponse({ id: 'user-1', email: 'alice@example.com' });
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/recommendations?') && init.method === 'PATCH') {
+      return jsonResponse([{ id: recId, user_id: 'user-1', explanation: 'Updated personal reason' }]);
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/recommendations?') && (!init.method || init.method === 'GET')) {
+      return jsonResponse([
+        {
+          id: recId,
+          user_id: 'user-1',
+          song_id: 'song-1',
+          explanation: 'Updated personal reason',
+          created_at: '2026-12-03T10:00:00Z',
+          profiles: { username: 'alice', avatar_url: null },
+          songs: { id: 'song-1', title: 'Song A', artist: 'Artist A' },
+          likes: [],
+          comments: [],
+        },
+      ]);
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/saved_recommendations?')) {
+      return jsonResponse([]);
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/recommendations?') && init.method === 'DELETE') {
+      return jsonResponse([]);
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/comments?') && init.method === 'PATCH') {
+      return jsonResponse([{ id: commentId, user_id: 'user-1', content: 'Edited comment' }]);
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/comments?') && init.method === 'DELETE') {
+      return jsonResponse([{ id: commentId }]);
+    }
+    throw new Error(`Unexpected URL: ${init.method || 'GET'} ${url}`);
+  });
+
+  try {
+    const authHeaders = { authorization: 'Bearer valid-token', 'content-type': 'application/json' };
+
+    const shortEdit = await fetch(`${server.baseUrl}/api/recommendations/${recId}`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({ explanation: 'short' }),
+    });
+    assert.equal(shortEdit.status, 400);
+
+    const updatedRec = await fetch(`${server.baseUrl}/api/recommendations/${recId}`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({ explanation: 'Updated personal reason' }),
+    });
+    assert.equal(updatedRec.status, 200);
+    const updatedRecBody = await updatedRec.json();
+    assert.equal(updatedRecBody.recommendation.explanation, 'Updated personal reason');
+    assert.equal(updatedRecBody.recommendation.userId, 'user-1');
+
+    const missingDelete = await fetch(`${server.baseUrl}/api/recommendations/${recId}`, {
+      method: 'DELETE',
+      headers: authHeaders,
+    });
+    assert.equal(missingDelete.status, 404);
+
+    const updatedComment = await fetch(`${server.baseUrl}/api/comments/${commentId}`, {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({ content: 'Edited comment' }),
+    });
+    assert.equal(updatedComment.status, 200);
+    assert.equal((await updatedComment.json()).comment.content, 'Edited comment');
+
+    const deletedComment = await fetch(`${server.baseUrl}/api/comments/${commentId}`, {
+      method: 'DELETE',
+      headers: authHeaders,
+    });
+    assert.equal(deletedComment.status, 204);
+  } finally {
+    await server.close();
+  }
+});
+
+test('signup rejects duplicate usernames case-insensitively and profile lookup escapes underscores', async () => {
+  let profileLookupUrl = '';
+  const server = await startTestServer(async (url) => {
+    if (url.startsWith('https://test.supabase.co/rest/v1/profiles?')) {
+      profileLookupUrl = url;
+      return jsonResponse([{ id: 'u-1', username: 'alice_fm', avatar_url: null, bio: '', created_at: '2026-12-01T00:00:00Z' }]);
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  try {
+    const signup = await fetch(`${server.baseUrl}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: 'new@example.com', password: 'password123', username: 'Alice_FM' }),
+    });
+    assert.equal(signup.status, 409);
+    const decodedQuery = new URL(profileLookupUrl).searchParams.get('username');
+    assert.equal(decodedQuery, 'ilike.Alice\\_FM');
+  } finally {
+    await server.close();
+  }
+});
+
+test('following recommendations batches more than 100 followed users', async () => {
+  const followedIds = Array.from({ length: 120 }, (_, i) => `user-${i}`);
+  let recBatchCalls = 0;
+  const server = await startTestServer(async (url) => {
+    if (url === 'https://test.supabase.co/auth/v1/user') {
+      return jsonResponse({ id: 'viewer-1' });
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/follows?')) {
+      return jsonResponse(followedIds.map((id) => ({ following_id: id })));
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/recommendations?')) {
+      recBatchCalls += 1;
+      return jsonResponse([
+        {
+          id: `rec-${recBatchCalls}`,
+          user_id: `user-${recBatchCalls}`,
+          song_id: 'song-1',
+          explanation: `Batch ${recBatchCalls} track`,
+          created_at: recBatchCalls === 1 ? '2026-12-03T10:00:00Z' : '2026-12-03T11:00:00Z',
+          profiles: { username: `user${recBatchCalls}`, avatar_url: null },
+          songs: { id: 'song-1', title: 'Track', artist: 'Artist' },
+          likes: [],
+          comments: [],
+        },
+      ]);
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/saved_recommendations?')) {
+      return jsonResponse([]);
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  try {
+    const res = await fetch(`${server.baseUrl}/api/following/recommendations?limit=20&offset=0`, {
+      headers: { authorization: 'Bearer valid-token' },
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(recBatchCalls, 2);
+    assert.equal(data.recommendations.length, 2);
+    assert.equal(data.recommendations[0].id, 'rec-2');
+  } finally {
+    await server.close();
+  }
+});

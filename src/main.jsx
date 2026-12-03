@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
 const SESSION_KEY = 'soundcircle.session';
 const SUPABASE_AUTH_STORAGE_KEY = 'soundcircle.supabase.auth';
+const SESSION_SYNC_EVENT = 'soundcircle:session';
 
 const previewPosts = [
   {
@@ -76,13 +77,47 @@ function readSession() {
   }
 }
 
-async function api(path, { session, method = 'GET', body } = {}) {
+let refreshSessionPromise = null;
+
+async function refreshStoredSession(session) {
+  if (!session?.refresh_token) return null;
+  if (!refreshSessionPromise) {
+    refreshSessionPromise = fetch('/api/auth/refresh', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ refreshToken: session.refresh_token }),
+    })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        const nextSession = await response.json().catch(() => null);
+        if (!nextSession?.access_token) return null;
+        localStorage.setItem(SESSION_KEY, JSON.stringify(nextSession));
+        window.dispatchEvent(new CustomEvent(SESSION_SYNC_EVENT, { detail: nextSession }));
+        return nextSession;
+      })
+      .catch(() => null)
+      .finally(() => {
+        refreshSessionPromise = null;
+      });
+  }
+  return refreshSessionPromise;
+}
+
+async function api(path, { session, method = 'GET', body, _retried = false } = {}) {
   const headers = { accept: 'application/json' };
   if (session?.access_token) headers.authorization = `Bearer ${session.access_token}`;
   if (body !== undefined) headers['content-type'] = 'application/json';
   const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   if (response.status === 204) return null;
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401 && !_retried && session?.refresh_token && path !== '/api/auth/refresh' && !path.startsWith('/api/auth/login')) {
+    const refreshed = await refreshStoredSession(session);
+    if (refreshed?.access_token) {
+      return api(path, { session: refreshed, method, body, _retried: true });
+    }
+    localStorage.removeItem(SESSION_KEY);
+    window.dispatchEvent(new CustomEvent(SESSION_SYNC_EVENT, { detail: null }));
+  }
   if (!response.ok) {
     const error = new Error(data.error || 'Something went wrong. Please try again.');
     error.status = response.status;
@@ -194,6 +229,12 @@ function App() {
     const updateRoute = () => setRoute(`${window.location.pathname}${window.location.search}`);
     window.addEventListener('popstate', updateRoute);
     return () => window.removeEventListener('popstate', updateRoute);
+  }, []);
+
+  useEffect(() => {
+    const syncSession = (event) => setSession(event.detail?.access_token ? event.detail : null);
+    window.addEventListener(SESSION_SYNC_EVENT, syncSession);
+    return () => window.removeEventListener(SESSION_SYNC_EVENT, syncSession);
   }, []);
 
   useEffect(() => {
@@ -314,7 +355,7 @@ function App() {
 
   const [pathname, search] = route.split('?');
   const params = new URLSearchParams(search || '');
-  const pageProps = { config, session, profile, notify, onSignedIn: signedIn, onProfileChange: setProfile, supabaseClient };
+  const pageProps = { config, session, profile, notify, onSignedIn: signedIn, onProfileChange: setProfile, onLogout: signedOut, supabaseClient };
   let page;
 
   if (pathname === '/login' || pathname === '/signup') {
@@ -354,8 +395,23 @@ function App() {
   );
 }
 
-function AppShell({ children, profile, session, onLogout, onNotify }) {
+function AppShell({ children, profile, session, onLogout }) {
   const [searchText, setSearchText] = useState('');
+  const searchInputRef = useRef(null);
+
+  useEffect(() => {
+    function handleShortcut(event) {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+      const active = document.activeElement;
+      const tag = active?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active?.isContentEditable) return;
+      event.preventDefault();
+      searchInputRef.current?.focus();
+    }
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, []);
+
   function search(event) {
     event.preventDefault();
     const value = searchText.trim();
@@ -404,7 +460,7 @@ function AppShell({ children, profile, session, onLogout, onNotify }) {
           <Link to="/home" className="mobile-brand"><span className="brand-mark"><Icon name="music" size={19} /></span>SoundCircle</Link>
           <form className="global-search" onSubmit={search} role="search">
             <Icon name="search" size={19} />
-            <input aria-label="Search songs" placeholder="Search songs by title, artist, or album" value={searchText} onChange={(event) => setSearchText(event.target.value)} />
+            <input ref={searchInputRef} aria-label="Search songs" placeholder="Search songs by title, artist, or album" value={searchText} onChange={(event) => setSearchText(event.target.value)} />
             <kbd>/</kbd>
           </form>
           {session ? <Link to="/profile" className="topbar-profile" aria-label="Your profile"><Avatar profile={profile} size="small" /></Link> : <Link to="/login" className="topbar-login">Log in</Link>}
@@ -465,26 +521,8 @@ function ConfigNotice({ config }) {
   );
 }
 
-function CommunityPage({ config, session, notify }) {
-  const [posts, setPosts] = useState([]);
-  const [state, setState] = useState('loading');
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (!config) return;
-    if (!config.supabaseConfigured) {
-      setPosts(previewPosts.map((post) => ({ ...post, preview: true })));
-      setState('preview');
-      return;
-    }
-    let active = true;
-    api('/api/recommendations', { session })
-      .then((data) => { if (active) { setPosts(data.recommendations); setState('ready'); } })
-      .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
-    return () => { active = false; };
-  }, [config, session]);
-
-  async function toggleSave(post) {
+function useRecommendationSave(setPosts, session, notify) {
+  return useCallback(async (post) => {
     if (!session) {
       notify('Sign in to save a recommendation.');
       navigate('/login');
@@ -497,6 +535,53 @@ function CommunityPage({ config, session, notify }) {
     } catch (requestError) {
       setPosts((current) => current.map((item) => item.id === post.id ? { ...item, saved: !saved } : item));
       notify(requestError.message);
+    }
+  }, [setPosts, session, notify]);
+}
+
+function CommunityPage({ config, session, notify }) {
+  const [posts, setPosts] = useState([]);
+  const [state, setState] = useState('loading');
+  const [error, setError] = useState('');
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  useEffect(() => {
+    if (!config) return;
+    if (!config.supabaseConfigured) {
+      setPosts(previewPosts.map((post) => ({ ...post, preview: true })));
+      setHasMore(false);
+      setNextOffset(0);
+      setState('preview');
+      return;
+    }
+    let active = true;
+    api('/api/recommendations?limit=20&offset=0', { session })
+      .then((data) => {
+        if (!active) return;
+        setPosts(data.recommendations);
+        setHasMore(Boolean(data.hasMore));
+        setNextOffset(data.nextOffset ?? data.recommendations.length);
+        setState('ready');
+      })
+      .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
+    return () => { active = false; };
+  }, [config, session]);
+
+  const toggleSave = useRecommendationSave(setPosts, session, notify);
+
+  async function loadMore() {
+    setLoadingMore(true);
+    try {
+      const data = await api(`/api/recommendations?limit=20&offset=${nextOffset}`, { session });
+      setPosts((current) => [...current, ...data.recommendations]);
+      setHasMore(Boolean(data.hasMore));
+      setNextOffset(data.nextOffset ?? (nextOffset + data.recommendations.length));
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setLoadingMore(false);
     }
   }
 
@@ -541,6 +626,7 @@ function CommunityPage({ config, session, notify }) {
       {state === 'error' && <div className="inline-error" role="alert"><strong>Couldn’t load the community feed.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>}
       {(state === 'preview' || state === 'ready') && posts.length === 0 && <div className="empty-state"><div className="empty-icon"><Icon name="music" size={28} /></div><h3>Your community starts here.</h3><p>Be the first to share a song and tell everyone why it matters to you.</p><Link to="/create" className="button button-primary">Recommend a song</Link></div>}
       {(state === 'preview' || state === 'ready') && posts.map((post) => <RecommendationCard key={post.id} post={post} onLike={() => toggleLike(post)} onSave={() => toggleSave(post)} />)}
+      {state === 'ready' && hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more recommendations'}</button></div>}
       {state === 'preview' && <p className="preview-caption">Sample recommendations · Preview content</p>}
     </>
   );
@@ -938,7 +1024,7 @@ function CreatePage({ config, session, notify }) {
   );
 }
 
-function SongDetailPage({ id, config, session, notify }) {
+function SongDetailPage({ id, config, session, profile, notify }) {
   const previewPost = previewFor(id);
   const [post, setPost] = useState(previewPost ? { ...previewPost, preview: true } : null);
   const [comments, setComments] = useState([]);
@@ -947,6 +1033,14 @@ function SongDetailPage({ id, config, session, notify }) {
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
   const [saveBusy, setSaveBusy] = useState(false);
+  const [editingPost, setEditingPost] = useState(false);
+  const [editExplanation, setEditExplanation] = useState('');
+  const [postBusy, setPostBusy] = useState(false);
+  const [confirmDeletePost, setConfirmDeletePost] = useState(false);
+  const [editingCommentId, setEditingCommentId] = useState('');
+  const [editingCommentText, setEditingCommentText] = useState('');
+  const [commentActionBusy, setCommentActionBusy] = useState(false);
+  const [confirmDeleteCommentId, setConfirmDeleteCommentId] = useState('');
 
   useEffect(() => {
     if (previewPost || !config?.supabaseConfigured) return;
@@ -992,6 +1086,37 @@ function SongDetailPage({ id, config, session, notify }) {
     }
   }
 
+  async function saveEditedPost(event) {
+    event.preventDefault();
+    setPostBusy(true);
+    try {
+      const data = await api(`/api/recommendations/${post.id}`, {
+        method: 'PUT',
+        session,
+        body: { explanation: editExplanation },
+      });
+      setPost(data.recommendation);
+      setEditingPost(false);
+      notify('Recommendation updated.');
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setPostBusy(false);
+    }
+  }
+
+  async function deletePost() {
+    setPostBusy(true);
+    try {
+      await api(`/api/recommendations/${post.id}`, { method: 'DELETE', session });
+      notify('Recommendation deleted.');
+      navigate('/home');
+    } catch (requestError) {
+      notify(requestError.message);
+      setPostBusy(false);
+    }
+  }
+
   async function submitComment(event) {
     event.preventDefault();
     if (!session) { notify('Sign in to comment.'); navigate('/login'); return; }
@@ -1009,6 +1134,41 @@ function SongDetailPage({ id, config, session, notify }) {
     }
   }
 
+  async function saveEditedComment(event, commentId) {
+    event.preventDefault();
+    setCommentActionBusy(true);
+    try {
+      await api(`/api/comments/${commentId}`, {
+        method: 'PUT',
+        session,
+        body: { content: editingCommentText },
+      });
+      setComments((current) => current.map((item) => item.id === commentId ? { ...item, content: editingCommentText.trim() } : item));
+      setEditingCommentId('');
+      setEditingCommentText('');
+      notify('Comment updated.');
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setCommentActionBusy(false);
+    }
+  }
+
+  async function deleteComment(commentId) {
+    setCommentActionBusy(true);
+    try {
+      await api(`/api/comments/${commentId}`, { method: 'DELETE', session });
+      setComments((current) => current.filter((item) => item.id !== commentId));
+      setPost((current) => ({ ...current, commentsCount: Math.max(0, (current.commentsCount ?? 1) - 1) }));
+      setConfirmDeleteCommentId('');
+      notify('Comment deleted.');
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setCommentActionBusy(false);
+    }
+  }
+
   if (state === 'loading') return <div className="loading-stack"><div className="skeleton-card" /></div>;
   if (state === 'error') return <div className="inline-error" role="alert"><strong>Couldn’t load this recommendation.</strong><span>{error}</span><Link to="/home" className="text-link">Back to the community feed</Link></div>;
   if (!post) return <div className="empty-state"><h3>Recommendation not found</h3><Link to="/home" className="text-link">Back to the feed</Link></div>;
@@ -1017,6 +1177,7 @@ function SongDetailPage({ id, config, session, notify }) {
   const author = post.author || {};
   const year = song.release_date ? new Date(song.release_date).getFullYear() : '';
   const listeningLinks = songListeningLinks(song);
+  const isOwner = Boolean(!post.preview && profile?.id && post.userId === profile.id);
   return (
     <>
       {post.preview && <ConfigNotice config={config} />}
@@ -1027,20 +1188,85 @@ function SongDetailPage({ id, config, session, notify }) {
           <div className="detail-song-copy"><span className="eyebrow">ONE SONG, ONE REASON</span><h1>{song.title}</h1>{song.artist && <p>{song.artist}</p>}{song.album && <span>{song.album}{year ? ` · ${year}` : ''}</span>}</div>
         </div>
         <div className="detail-author"><Avatar profile={author} /><div><span>Recommended by</span><Link to={`/users/${encodeURIComponent(author.username || 'listener')}`}><strong>@{author.username}</strong></Link></div><time>{relativeTime(post.createdAt)}</time></div>
-        <blockquote className="detail-explanation">“{post.explanation}”</blockquote>
+        {editingPost ? (
+          <form className="inline-edit-card" onSubmit={saveEditedPost}>
+            <label className="textarea-label">
+              <span className="sr-only">Edit recommendation explanation</span>
+              <textarea value={editExplanation} onChange={(event) => setEditExplanation(event.target.value)} minLength={8} maxLength={1000} required />
+            </label>
+            <div className="character-count">{editExplanation.length}/1,000</div>
+            <div className="inline-edit-actions">
+              <button type="button" className="button button-secondary button-small" onClick={() => setEditingPost(false)} disabled={postBusy}>Cancel</button>
+              <button type="submit" className="button button-primary button-small" disabled={postBusy || editExplanation.trim().length < 8}>{postBusy ? 'Saving…' : 'Save changes'}</button>
+            </div>
+          </form>
+        ) : (
+          <blockquote className="detail-explanation">“{post.explanation}”</blockquote>
+        )}
         {listeningLinks.length > 0 && <div className="listening-links"><span>FIND THIS SONG</span><div>{listeningLinks.map((link) => <a key={link.label} href={link.href} target="_blank" rel="noopener noreferrer">{link.label}</a>)}</div></div>}
         <div className="detail-actions">
           <button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={toggleLike} disabled={post.preview}><Icon name="heart" /><span>{post.likesCount} likes</span></button>
           <Link to="#comments" className="action-button"><Icon name="message" /><span>{post.commentsCount} comments</span></Link>
           <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={toggleSave} disabled={post.preview || saveBusy} aria-pressed={Boolean(post.saved)}><Icon name="bookmark" /><span>{saveBusy ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save song'}</span></button>
+          {isOwner && !editingPost && (
+            <div className="owner-actions">
+              <button type="button" className="button button-secondary button-small" onClick={() => { setEditExplanation(post.explanation || ''); setEditingPost(true); setConfirmDeletePost(false); }}>Edit</button>
+              <button type="button" className="button button-danger button-small" onClick={() => setConfirmDeletePost(true)}>Delete</button>
+            </div>
+          )}
         </div>
+        {confirmDeletePost && (
+          <div className="inline-confirm" role="alert">
+            <span>Delete this recommendation? This cannot be undone.</span>
+            <button type="button" className="button button-secondary button-small" onClick={() => setConfirmDeletePost(false)} disabled={postBusy}>Cancel</button>
+            <button type="button" className="button button-danger button-small" onClick={deletePost} disabled={postBusy}>{postBusy ? 'Deleting…' : 'Confirm delete'}</button>
+          </div>
+        )}
       </article>
       <section id="comments" className="comments-section">
         <div className="feed-section-title"><div><h2>The conversation</h2><p>What did this song make you feel?</p></div></div>
         {post.preview && <p className="helper-note">Comments are shown when the live community is connected.</p>}
-        {comments.length > 0 && <div className="comment-list">{comments.map((item) => <article className="comment-item" key={item.id}><Avatar profile={item.profiles} size="small" /><div><div className="comment-meta"><strong>@{item.profiles?.username || 'listener'}</strong><time>{relativeTime(item.created_at)}</time></div><p>{item.content}</p></div></article>)}</div>}
+        {comments.length > 0 && <div className="comment-list">{comments.map((item) => {
+          const isCommentOwner = Boolean(profile?.id && item.user_id === profile.id);
+          const isEditingThis = editingCommentId === item.id;
+          return (
+            <article className="comment-item" key={item.id}>
+              <Avatar profile={item.profiles} size="small" />
+              <div>
+                <div className="comment-meta">
+                  <strong>@{item.profiles?.username || 'listener'}</strong>
+                  <time>{relativeTime(item.created_at)}</time>
+                  {isCommentOwner && !isEditingThis && (
+                    <span className="comment-actions">
+                      <button type="button" className="comment-action-link" onClick={() => { setEditingCommentId(item.id); setEditingCommentText(item.content); setConfirmDeleteCommentId(''); }}>Edit</button>
+                      <button type="button" className="comment-action-link danger" onClick={() => setConfirmDeleteCommentId(item.id)}>Delete</button>
+                    </span>
+                  )}
+                </div>
+                {isEditingThis ? (
+                  <form className="comment-edit-form" onSubmit={(event) => saveEditedComment(event, item.id)}>
+                    <input value={editingCommentText} onChange={(event) => setEditingCommentText(event.target.value)} maxLength={500} aria-label="Edit your comment" required />
+                    <div className="inline-edit-actions">
+                      <button type="button" className="button button-secondary button-small" onClick={() => setEditingCommentId('')} disabled={commentActionBusy}>Cancel</button>
+                      <button type="submit" className="button button-primary button-small" disabled={commentActionBusy || !editingCommentText.trim()}>{commentActionBusy ? 'Saving…' : 'Save'}</button>
+                    </div>
+                  </form>
+                ) : (
+                  <p>{item.content}</p>
+                )}
+                {confirmDeleteCommentId === item.id && (
+                  <div className="inline-confirm" role="alert">
+                    <span>Delete this comment?</span>
+                    <button type="button" className="button button-secondary button-small" onClick={() => setConfirmDeleteCommentId('')} disabled={commentActionBusy}>Cancel</button>
+                    <button type="button" className="button button-danger button-small" onClick={() => deleteComment(item.id)} disabled={commentActionBusy}>{commentActionBusy ? 'Deleting…' : 'Delete'}</button>
+                  </div>
+                )}
+              </div>
+            </article>
+          );
+        })}</div>}
         {!comments.length && !post.preview && <div className="empty-comments">No comments yet. Start the conversation.</div>}
-        {session && !post.preview ? <form className="comment-form" onSubmit={submitComment}><Avatar profile={{ username: 'you' }} size="small" /><input value={comment} onChange={(event) => setComment(event.target.value)} maxLength={500} placeholder="Leave a thoughtful comment…" aria-label="Your comment" required /><button className="button button-primary button-small" type="submit" disabled={busy || !comment.trim()}>{busy ? 'Posting…' : 'Comment'}</button></form> : !post.preview && <div className="sign-in-prompt"><div><strong>Join the conversation</strong><p>Sign in to leave a comment or like this song.</p></div><Link to="/login" className="text-link">Log in <Icon name="arrow" size={15} /></Link></div>}
+        {session && !post.preview ? <form className="comment-form" onSubmit={submitComment}><Avatar profile={profile || { username: 'you' }} size="small" /><input value={comment} onChange={(event) => setComment(event.target.value)} maxLength={500} placeholder="Leave a thoughtful comment…" aria-label="Your comment" required /><button className="button button-primary button-small" type="submit" disabled={busy || !comment.trim()}>{busy ? 'Posting…' : 'Comment'}</button></form> : !post.preview && <div className="sign-in-prompt"><div><strong>Join the conversation</strong><p>Sign in to leave a comment or like this song.</p></div><Link to="/login" className="text-link">Log in <Icon name="arrow" size={15} /></Link></div>}
       </section>
     </>
   );
@@ -1052,6 +1278,9 @@ function FollowingPage({ config, session, notify }) {
   const [tab, setTab] = useState('recommendations');
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
     if (!session) { setState('signed-out'); return; }
@@ -1059,12 +1288,14 @@ function FollowingPage({ config, session, notify }) {
     let active = true;
     Promise.all([
       api('/api/following', { session }),
-      api('/api/following/recommendations', { session }),
+      api('/api/following/recommendations?limit=20&offset=0', { session }),
     ])
       .then(([followingData, recommendationData]) => {
         if (active) {
           setProfiles(followingData.profiles);
           setRecommendations(recommendationData.recommendations);
+          setHasMore(Boolean(recommendationData.hasMore));
+          setNextOffset(recommendationData.nextOffset ?? recommendationData.recommendations.length);
           setState('ready');
         }
       })
@@ -1072,14 +1303,19 @@ function FollowingPage({ config, session, notify }) {
     return () => { active = false; };
   }, [config, session]);
 
-  async function toggleSave(post) {
-    const saved = !post.saved;
-    setRecommendations((current) => current.map((item) => item.id === post.id ? { ...item, saved } : item));
+  const toggleSave = useRecommendationSave(setRecommendations, session, notify);
+
+  async function loadMore() {
+    setLoadingMore(true);
     try {
-      await api(`/api/recommendations/${post.id}/save`, { method: saved ? 'POST' : 'DELETE', session });
+      const data = await api(`/api/following/recommendations?limit=20&offset=${nextOffset}`, { session });
+      setRecommendations((current) => [...current, ...data.recommendations]);
+      setHasMore(Boolean(data.hasMore));
+      setNextOffset(data.nextOffset ?? (nextOffset + data.recommendations.length));
     } catch (requestError) {
-      setRecommendations((current) => current.map((item) => item.id === post.id ? { ...item, saved: !saved } : item));
       notify(requestError.message);
+    } finally {
+      setLoadingMore(false);
     }
   }
 
@@ -1097,7 +1333,10 @@ function FollowingPage({ config, session, notify }) {
       {tab === 'recommendations' && <section id="following-recommendations-panel" role="tabpanel" aria-labelledby="following-recommendations-tab">
         {recommendations.length === 0
           ? <div className="empty-state"><div className="empty-icon"><Icon name="music" /></div><h3>{profiles.length ? 'No recommendations from your circle yet.' : 'Your music circle is still growing.'}</h3><p>{profiles.length ? 'New song picks from people you follow will appear here.' : 'Find listeners to follow and their recommendations will show up here.'}</p><Link to="/search?type=people" className="button button-primary">Find people</Link></div>
-          : recommendations.map((post) => <RecommendationCard key={post.id} post={post} onSave={() => toggleSave(post)} />)}
+          : <>
+            {recommendations.map((post) => <RecommendationCard key={post.id} post={post} onSave={() => toggleSave(post)} />)}
+            {hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more'}</button></div>}
+          </>}
       </section>}
       {tab === 'people' && <section id="following-people-panel" role="tabpanel" aria-labelledby="following-people-tab">
         {profiles.length === 0
@@ -1251,13 +1490,18 @@ function ProfileConnections({ username, stats }) {
   );
 }
 
-function ProfilePage({ config, session, profile, onProfileChange, notify }) {
+function ProfilePage({ config, session, profile, onProfileChange, onLogout, notify }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ username: profile?.username || '', bio: profile?.bio || '', avatarUrl: profile?.avatar_url || '' });
   const [recommendations, setRecommendations] = useState([]);
   const [stats, setStats] = useState(null);
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
     setForm({ username: profile?.username || '', bio: profile?.bio || '', avatarUrl: profile?.avatar_url || '' });
@@ -1266,40 +1510,78 @@ function ProfilePage({ config, session, profile, onProfileChange, notify }) {
   useEffect(() => {
     if (!profile?.username || !config?.supabaseConfigured) { setStats(null); setState('empty'); return; }
     let active = true;
-    api(`/api/profiles/${encodeURIComponent(profile.username)}`)
-      .then((data) => { if (active) { setRecommendations(data.recommendations); setStats(data.stats); setState('ready'); } })
+    api(`/api/profiles/${encodeURIComponent(profile.username)}?limit=20&offset=0`, { session })
+      .then((data) => {
+        if (!active) return;
+        setRecommendations(data.recommendations);
+        setStats(data.stats);
+        setHasMore(Boolean(data.hasMore));
+        setNextOffset(data.nextOffset ?? data.recommendations.length);
+        setState('ready');
+      })
       .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
     return () => { active = false; };
-  }, [profile?.username, config]);
+  }, [profile?.username, config, session]);
+
+  const toggleSave = useRecommendationSave(setRecommendations, session, notify);
+
+  async function loadMore() {
+    setLoadingMore(true);
+    try {
+      const data = await api(`/api/profiles/${encodeURIComponent(profile.username)}?limit=20&offset=${nextOffset}`, { session });
+      setRecommendations((current) => [...current, ...data.recommendations]);
+      setHasMore(Boolean(data.hasMore));
+      setNextOffset(data.nextOffset ?? (nextOffset + data.recommendations.length));
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   async function saveProfile(event) {
     event.preventDefault();
+    setSaveError('');
+    setSaveBusy(true);
     try {
       const data = await api('/api/profile', { method: 'PUT', session, body: form });
       onProfileChange(data.profile);
       setEditing(false);
       notify('Profile updated.');
     } catch (requestError) {
-      setError(requestError.message);
+      setSaveError(requestError.message);
+    } finally {
+      setSaveBusy(false);
     }
   }
 
   if (!session) return <div className="empty-state"><div className="empty-icon"><Icon name="user" /></div><h3>Your profile is waiting</h3><p>Sign in to set up your username, picture, and bio.</p><Link to="/login" className="button button-primary">Log in</Link></div>;
   return (
     <>
-      <SectionHeading eyebrow="YOUR MUSICAL IDENTITY" title="Your profile" description="A little about you, and the songs you’ve shared." action={!editing && <button className="button button-secondary button-small" onClick={() => setEditing(true)}>Edit profile</button>} />
+      <SectionHeading
+        eyebrow="YOUR MUSICAL IDENTITY"
+        title="Your profile"
+        description="A little about you, and the songs you’ve shared."
+        action={(
+          <div className="section-actions">
+            {!editing && <button type="button" className="button button-secondary button-small" onClick={() => { setSaveError(''); setEditing(true); }}>Edit profile</button>}
+            <button type="button" className="button button-secondary button-small" onClick={onLogout}><Icon name="logout" size={14} /> Log out</button>
+          </div>
+        )}
+      />
       <section className="profile-header-card">
         <Avatar profile={profile} size="large" />
         <div className="profile-header-copy"><h2>@{profile?.username}</h2><p>{profile?.bio || 'Add a bio to tell your music circle a little about you.'}</p><span className="profile-member">Member since {profile?.created_at ? new Date(profile.created_at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : 'recently'}</span></div>
       </section>
       {state === 'ready' && <ProfileConnections username={profile.username} stats={stats} />}
-      {editing && <form className="profile-edit-form" onSubmit={saveProfile}><div className="edit-form-heading"><h3>Edit your profile</h3><button type="button" className="icon-button" onClick={() => setEditing(false)} aria-label="Close profile editor"><Icon name="close" /></button></div><label>Username<input value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} minLength={3} maxLength={24} pattern="[A-Za-z0-9_]+" required /></label><label>Profile picture URL <span className="muted">(optional, HTTPS)</span><input type="url" value={form.avatarUrl} onChange={(event) => setForm({ ...form, avatarUrl: event.target.value })} placeholder="https://…" /></label><label>Bio<textarea value={form.bio} onChange={(event) => setForm({ ...form, bio: event.target.value })} maxLength={160} placeholder="What kind of music do you love?" /></label>{error && <p className="form-error">{error}</p>}<button className="button button-primary" type="submit">Save profile</button></form>}
+      {editing && <form className="profile-edit-form" onSubmit={saveProfile}><div className="edit-form-heading"><h3>Edit your profile</h3><button type="button" className="icon-button" onClick={() => { setEditing(false); setSaveError(''); }} aria-label="Close profile editor"><Icon name="close" /></button></div><label>Username<input value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} minLength={3} maxLength={24} pattern="[A-Za-z0-9_]+" required /></label><label>Profile picture URL <span className="muted">(optional, HTTPS)</span><input type="url" value={form.avatarUrl} onChange={(event) => setForm({ ...form, avatarUrl: event.target.value })} placeholder="https://…" /></label><label>Bio<textarea value={form.bio} onChange={(event) => setForm({ ...form, bio: event.target.value })} maxLength={160} placeholder="What kind of music do you love?" /></label>{saveError && <p className="form-error" role="alert">{saveError}</p>}<button className="button button-primary" type="submit" disabled={saveBusy}>{saveBusy ? 'Saving…' : 'Save profile'}</button></form>}
       <div className="profile-posts-heading"><h2>Your recommendations</h2><div className="profile-posts-links"><Link to="/saved" className="text-link"><Icon name="bookmark" size={15} />Saved songs</Link><Link to="/create" className="text-link">Share a song <Icon name="arrow" size={15} /></Link></div></div>
       {state === 'loading' && <div className="skeleton-card" />}
       {state === 'error' && <div className="inline-error" role="alert">{error}</div>}
       {state === 'empty' && <div className="setup-notice">Connect Supabase to load your recommendations.</div>}
       {state === 'ready' && recommendations.length === 0 && <div className="empty-state compact"><h3>No recommendations yet</h3><p>Share one song and tell your circle why you love it.</p><Link to="/create" className="button button-primary">Recommend a song</Link></div>}
-      {state === 'ready' && recommendations.map((post) => <RecommendationCard key={post.id} post={post} />)}
+      {state === 'ready' && recommendations.map((post) => <RecommendationCard key={post.id} post={post} onSave={() => toggleSave(post)} />)}
+      {state === 'ready' && hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more'}</button></div>}
     </>
   );
 }
@@ -1308,14 +1590,40 @@ function PublicProfilePage({ username, config, session, profile, notify }) {
   const [data, setData] = useState(null);
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
+  const [loadingMore, setLoadingMore] = useState(false);
+
   useEffect(() => {
     if (!config?.supabaseConfigured) { setState('preview'); return; }
     let active = true;
-    api(`/api/profiles/${encodeURIComponent(username)}`)
+    api(`/api/profiles/${encodeURIComponent(username)}?limit=20&offset=0`, { session })
       .then((response) => { if (active) { setData(response); setState('ready'); } })
       .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
     return () => { active = false; };
-  }, [username, config]);
+  }, [username, config, session]);
+
+  const setRecommendations = useCallback((updater) => {
+    setData((current) => current ? { ...current, recommendations: updater(current.recommendations) } : current);
+  }, []);
+  const toggleSave = useRecommendationSave(setRecommendations, session, notify);
+
+  async function loadMore() {
+    if (!data?.hasMore) return;
+    setLoadingMore(true);
+    try {
+      const next = await api(`/api/profiles/${encodeURIComponent(username)}?limit=20&offset=${data.nextOffset}`, { session });
+      setData((current) => current ? {
+        ...current,
+        recommendations: [...current.recommendations, ...next.recommendations],
+        hasMore: next.hasMore,
+        nextOffset: next.nextOffset,
+      } : current);
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
   const sample = previewPosts.find((post) => post.author.username.toLowerCase() === username.toLowerCase());
   const isOwnProfile = Boolean(profile?.username && profile.username.toLowerCase() === username.toLowerCase());
 
@@ -1330,7 +1638,8 @@ function PublicProfilePage({ username, config, session, profile, notify }) {
       <section className="profile-header-card"><Avatar profile={data.profile} size="large" /><div className="profile-header-copy"><h2>@{data.profile.username}</h2><p>{data.profile.bio}</p></div></section>
       <ProfileConnections username={data.profile.username} stats={data.stats} />
       <h2 className="profile-posts-heading">Song recommendations</h2>
-      {data.recommendations.length ? data.recommendations.map((post) => <RecommendationCard key={post.id} post={post} />) : <div className="empty-state compact"><h3>No recommendations yet</h3></div>}
+      {data.recommendations.length ? data.recommendations.map((post) => <RecommendationCard key={post.id} post={post} onSave={() => toggleSave(post)} />) : <div className="empty-state compact"><h3>No recommendations yet</h3></div>}
+      {data.hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more'}</button></div>}
     </>
   );
 }
