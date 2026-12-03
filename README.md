@@ -52,3 +52,7 @@ Apple/iTunes is not configured as an OAuth provider. Song detail pages instead l
 - Responsive desktop, tablet, and mobile layouts.
 
 User following, username search, and saved recommendations are Should-have features that build on the completed Must-have release.
+
+## Personalized discovery
+
+The Home feed includes For You and Latest views. For You uses a rule-based ranking from artists in a user's liked and saved recommendations, followed listeners, and community engagement, with a small artist-diversity preference. To keep the initial ranker bounded, it considers the latest 500 recommendations and up to 100 recent likes and saves. It does not yet use favorite-genre profiles because genre preferences are not currently stored in the catalog or profile.

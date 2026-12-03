@@ -8,6 +8,7 @@ import {
   normalizeCatalogText,
   normalizedCatalogDate,
   parsePagination,
+  rankForYouRecommendations,
   validateUuid,
 } from '../server.js';
 
@@ -196,6 +197,116 @@ test('public feed paginates and ignores stale bearer tokens instead of failing w
     assert.equal(data.hasMore, true);
     assert.equal(data.nextOffset, 1);
     assert.equal(data.recommendations[0].liked, false);
+  } finally {
+    await server.close();
+  }
+});
+
+test('For You feed ranks liked artists and followed listeners with pagination and artist diversity', async () => {
+  const likedSeedId = '00000000-0000-4000-8000-000000000001';
+  const savedSeedId = '00000000-0000-4000-8000-000000000002';
+  const likedRecId = '00000000-0000-4000-8000-000000000011';
+  const likedDuplicateId = '00000000-0000-4000-8000-000000000012';
+  const followedRecId = '00000000-0000-4000-8000-000000000013';
+  const savedRecId = '00000000-0000-4000-8000-000000000014';
+  const otherRecId = '00000000-0000-4000-8000-000000000015';
+  const ownRecId = '00000000-0000-4000-8000-000000000016';
+  const server = await startTestServer(async (url) => {
+    const requestUrl = new URL(url);
+    if (url === 'https://test.supabase.co/auth/v1/user') {
+      return jsonResponse({ id: 'viewer' });
+    }
+    if (requestUrl.pathname.endsWith('/rest/v1/likes')) {
+      return jsonResponse([{ recommendation_id: likedSeedId }]);
+    }
+    if (requestUrl.pathname.endsWith('/rest/v1/saved_recommendations')) {
+      return jsonResponse(requestUrl.searchParams.has('order')
+        ? [{ recommendation_id: savedSeedId }]
+        : []);
+    }
+    if (requestUrl.pathname.endsWith('/rest/v1/follows')) {
+      return jsonResponse([{ following_id: 'followed-user' }]);
+    }
+    if (requestUrl.pathname.endsWith('/rest/v1/recommendations')
+      && requestUrl.searchParams.get('select') === 'id,songs(artist)') {
+      return jsonResponse([
+        { id: likedSeedId, songs: { artist: 'Liked Artist' } },
+        { id: savedSeedId, songs: { artist: 'Saved Artist' } },
+      ]);
+    }
+    if (requestUrl.pathname.endsWith('/rest/v1/recommendations')) {
+      return jsonResponse([
+        {
+          id: likedRecId,
+          user_id: 'other-user',
+          created_at: '2026-12-03T12:00:00Z',
+          songs: { id: 'song-1', title: 'Liked Match', artist: 'Liked Artist' },
+          profiles: { username: 'one', avatar_url: null },
+          likes: [],
+          comments: [],
+        },
+        {
+          id: likedDuplicateId,
+          user_id: 'other-user',
+          created_at: '2026-12-03T11:00:00Z',
+          songs: { id: 'song-2', title: 'Another Match', artist: 'Liked Artist' },
+          profiles: { username: 'two', avatar_url: null },
+          likes: [],
+          comments: [],
+        },
+        {
+          id: followedRecId,
+          user_id: 'followed-user',
+          created_at: '2026-12-03T10:00:00Z',
+          songs: { id: 'song-3', title: 'Followed', artist: 'Different Artist' },
+          profiles: { username: 'three', avatar_url: null },
+          likes: [{ user_id: 'a' }, { user_id: 'b' }, { user_id: 'c' }],
+          comments: [{ id: 'comment-1' }, { id: 'comment-2' }],
+        },
+        {
+          id: savedRecId,
+          user_id: 'other-user',
+          created_at: '2026-12-03T09:00:00Z',
+          songs: { id: 'song-4', title: 'Saved Match', artist: 'Saved Artist' },
+          profiles: { username: 'four', avatar_url: null },
+          likes: [],
+          comments: [],
+        },
+        {
+          id: otherRecId,
+          user_id: 'other-user',
+          created_at: '2026-12-03T08:00:00Z',
+          songs: { id: 'song-5', title: 'Other', artist: 'Other Artist' },
+          profiles: { username: 'five', avatar_url: null },
+          likes: [],
+          comments: [],
+        },
+        {
+          id: ownRecId,
+          user_id: 'viewer',
+          created_at: '2026-12-03T13:00:00Z',
+          songs: { id: 'song-6', title: 'Own', artist: 'Own Artist' },
+          profiles: { username: 'viewer', avatar_url: null },
+          likes: [],
+          comments: [],
+        },
+      ]);
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  try {
+    const unauthenticated = await fetch(`${server.baseUrl}/api/recommendations/for-you`);
+    assert.equal(unauthenticated.status, 401);
+
+    const response = await fetch(`${server.baseUrl}/api/recommendations/for-you?limit=2&offset=1`, {
+      headers: { authorization: 'Bearer valid-token' },
+    });
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.deepEqual(data.recommendations.map((item) => item.id), [followedRecId, likedDuplicateId]);
+    assert.equal(data.hasMore, true);
+    assert.equal(data.nextOffset, 3);
   } finally {
     await server.close();
   }

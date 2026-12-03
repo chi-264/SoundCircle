@@ -540,6 +540,9 @@ function useRecommendationSave(setPosts, session, notify) {
 }
 
 function CommunityPage({ config, session, notify }) {
+  const [feed, setFeed] = useState('latest');
+  const feedRef = useRef(feed);
+  feedRef.current = feed;
   const [posts, setPosts] = useState([]);
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
@@ -549,15 +552,29 @@ function CommunityPage({ config, session, notify }) {
 
   useEffect(() => {
     if (!config) return;
+    let active = true;
+    setError('');
+    setLoadingMore(false);
     if (!config.supabaseConfigured) {
-      setPosts(previewPosts.map((post) => ({ ...post, preview: true })));
+      setPosts(feed === 'latest' ? previewPosts.map((post) => ({ ...post, preview: true })) : []);
       setHasMore(false);
       setNextOffset(0);
-      setState('preview');
-      return;
+      setState(feed === 'latest' ? 'preview' : 'ready');
+      return () => { active = false; };
     }
-    let active = true;
-    api('/api/recommendations?limit=20&offset=0', { session })
+    if (feed === 'for-you' && !session) {
+      setPosts([]);
+      setHasMore(false);
+      setNextOffset(0);
+      setState('ready');
+      return () => { active = false; };
+    }
+    setState('loading');
+    setPosts([]);
+    setHasMore(false);
+    setNextOffset(0);
+    const endpoint = feed === 'for-you' ? '/api/recommendations/for-you' : '/api/recommendations';
+    api(`${endpoint}?limit=20&offset=0`, { session })
       .then((data) => {
         if (!active) return;
         setPosts(data.recommendations);
@@ -567,21 +584,25 @@ function CommunityPage({ config, session, notify }) {
       })
       .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
     return () => { active = false; };
-  }, [config, session]);
+  }, [config, session, feed]);
 
   const toggleSave = useRecommendationSave(setPosts, session, notify);
 
   async function loadMore() {
+    const requestedFeed = feed;
     setLoadingMore(true);
     try {
-      const data = await api(`/api/recommendations?limit=20&offset=${nextOffset}`, { session });
-      setPosts((current) => [...current, ...data.recommendations]);
-      setHasMore(Boolean(data.hasMore));
-      setNextOffset(data.nextOffset ?? (nextOffset + data.recommendations.length));
+      const endpoint = requestedFeed === 'for-you' ? '/api/recommendations/for-you' : '/api/recommendations';
+      const data = await api(`${endpoint}?limit=20&offset=${nextOffset}`, { session });
+      if (feedRef.current === requestedFeed) {
+        setPosts((current) => [...current, ...data.recommendations]);
+        setHasMore(Boolean(data.hasMore));
+        setNextOffset(data.nextOffset ?? (nextOffset + data.recommendations.length));
+      }
     } catch (requestError) {
-      notify(requestError.message);
+      if (feedRef.current === requestedFeed) notify(requestError.message);
     } finally {
-      setLoadingMore(false);
+      if (feedRef.current === requestedFeed) setLoadingMore(false);
     }
   }
 
@@ -618,13 +639,33 @@ function CommunityPage({ config, session, notify }) {
       </div>
 
       <div className="feed-section-title">
-        <div><h2>Community feed</h2><p>One song, one reason, shared by a person.</p></div>
-        {state === 'ready' && <span className="live-label"><span /> Latest</span>}
+        <div>
+          <h2>{feed === 'for-you' ? 'For you' : 'Latest'}</h2>
+          <p>{feed === 'for-you'
+            ? 'Songs shaped by the people and artists you enjoy.'
+            : 'One song, one reason, shared by a person.'}</p>
+        </div>
+        {state === 'ready' && <span className="live-label"><span /> {feed === 'for-you' ? 'Personalized' : 'Latest'}</span>}
+      </div>
+
+      <div className="search-tabs" role="group" aria-label="Recommendation feed">
+        <button type="button" className={`search-tab${feed === 'for-you' ? ' active' : ''}`} aria-pressed={feed === 'for-you'} onClick={() => setFeed('for-you')}>For You</button>
+        <button type="button" className={`search-tab${feed === 'latest' ? ' active' : ''}`} aria-pressed={feed === 'latest'} onClick={() => setFeed('latest')}>Latest</button>
       </div>
 
       {state === 'loading' && <div className="loading-stack" aria-label="Loading recommendations"><div className="skeleton-card" /><div className="skeleton-card" /></div>}
-      {state === 'error' && <div className="inline-error" role="alert"><strong>Couldn’t load the community feed.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>}
-      {(state === 'preview' || state === 'ready') && posts.length === 0 && <div className="empty-state"><div className="empty-icon"><Icon name="music" size={28} /></div><h3>Your community starts here.</h3><p>Be the first to share a song and tell everyone why it matters to you.</p><Link to="/create" className="button button-primary">Recommend a song</Link></div>}
+      {state === 'error' && <div className="inline-error" role="alert"><strong>Couldn’t load {feed === 'for-you' ? 'your recommendations' : 'the community feed'}.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>}
+      {state === 'ready' && feed === 'for-you' && !session && <div className="empty-state"><div className="empty-icon"><Icon name="music" size={28} /></div><h3>Sign in for your picks.</h3><p>Like and save recommendations or follow listeners to shape a feed around your music community.</p><Link to="/login" className="button button-primary">Sign in</Link></div>}
+      {(state === 'preview' || state === 'ready') && posts.length === 0 && !(feed === 'for-you' && !session) && (
+        <div className="empty-state">
+          <div className="empty-icon"><Icon name="music" size={28} /></div>
+          <h3>{feed === 'for-you' ? 'Your picks are warming up.' : 'Your community starts here.'}</h3>
+          <p>{feed === 'for-you'
+            ? 'Like or save songs and follow listeners to help us find recommendations that fit you.'
+            : 'Be the first to share a song and tell everyone why it matters to you.'}</p>
+          <Link to={feed === 'for-you' ? '/people' : '/create'} className="button button-primary">{feed === 'for-you' ? 'Find listeners' : 'Recommend a song'}</Link>
+        </div>
+      )}
       {(state === 'preview' || state === 'ready') && posts.map((post) => <RecommendationCard key={post.id} post={post} onLike={() => toggleLike(post)} onSave={() => toggleSave(post)} />)}
       {state === 'ready' && hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more recommendations'}</button></div>}
       {state === 'preview' && <p className="preview-caption">Sample recommendations · Preview content</p>}

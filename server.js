@@ -111,6 +111,48 @@ function mapRecommendation(row, currentUserId) {
   };
 }
 
+export function rankForYouRecommendations(rows, {
+  userId,
+  followedUserIds = [],
+  likedArtists = [],
+  savedArtists = [],
+} = {}) {
+  const followedUsers = new Set(followedUserIds);
+  const likedArtistNames = new Set(likedArtists.map(normalizeCatalogText).filter(Boolean));
+  const savedArtistNames = new Set(savedArtists.map(normalizeCatalogText).filter(Boolean));
+  const ranked = (rows || [])
+    .filter((row) => row.user_id !== userId)
+    .map((row) => {
+      const artist = normalizeCatalogText(row.songs?.artist);
+      const engagement = (row.likes || []).length + (row.comments || []).length;
+      const score = (followedUsers.has(row.user_id) ? 15 : 0)
+        + (artist && likedArtistNames.has(artist) ? 35 : 0)
+        + (artist && savedArtistNames.has(artist) ? 20 : 0)
+        + (engagement >= 5 ? 10 : 0);
+      return { row, artist, score };
+    })
+    .sort((left, right) => (
+      right.score - left.score
+      || Date.parse(right.row.created_at || '') - Date.parse(left.row.created_at || '')
+    ));
+
+  const recommendations = [];
+  while (ranked.length) {
+    const top = ranked[0];
+    const previousArtist = recommendations.length
+      ? normalizeCatalogText(recommendations[recommendations.length - 1].songs?.artist)
+      : '';
+    const diverseIndex = recommendations.length
+      ? ranked.findIndex((candidate) => (
+        (!previousArtist || !candidate.artist || candidate.artist !== previousArtist)
+        && candidate.score >= top.score - 10
+      ))
+      : -1;
+    recommendations.push(ranked.splice(diverseIndex > -1 ? diverseIndex : 0, 1)[0].row);
+  }
+  return recommendations;
+}
+
 function bearerToken(req) {
   const header = req.get('authorization') || '';
   return header.startsWith('Bearer ') ? header.slice(7) : '';
@@ -575,6 +617,70 @@ export async function createApp({
       const pageRows = list.slice(0, limit);
       const recommendations = await hydrateRecommendations(pageRows, user?.id || null, token);
       res.json({ recommendations, hasMore, nextOffset: offset + pageRows.length });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/recommendations/for-you', async (req, res, next) => {
+    try {
+      const { limit, offset } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 50 });
+      const { token, user } = await authenticatedUser(req);
+      const userQuery = (table, select, limit) => {
+        const query = new URLSearchParams({
+          select,
+          user_id: `eq.${user.id}`,
+          order: 'created_at.desc',
+          limit: String(limit),
+        });
+        return supabaseRequest(`/rest/v1/${table}?${query}`, { token });
+      };
+      const [likedRows, savedRows, followingRows] = await Promise.all([
+        userQuery('likes', 'recommendation_id', 100),
+        userQuery('saved_recommendations', 'recommendation_id', 100),
+        (async () => {
+          const query = new URLSearchParams({
+            select: 'following_id',
+            follower_id: `eq.${user.id}`,
+            limit: '1000',
+          });
+          return supabaseRequest(`/rest/v1/follows?${query}`, { token });
+        })(),
+      ]);
+      const likedIds = (likedRows || []).map((row) => row.recommendation_id);
+      const savedIds = (savedRows || []).map((row) => row.recommendation_id);
+      const affinityIds = [...new Set([...likedIds, ...savedIds])];
+      const affinityRows = [];
+      for (const batch of chunkArray(affinityIds, 100)) {
+        const query = new URLSearchParams({
+          select: 'id,songs(artist)',
+          id: `in.(${batch.join(',')})`,
+          limit: String(batch.length),
+        });
+        affinityRows.push(...(await supabaseRequest(`/rest/v1/recommendations?${query}`, { token }) || []));
+      }
+      const recommendationsById = new Map(affinityRows.map((row) => [row.id, row.songs?.artist || '']));
+      const likedArtists = likedIds.map((id) => recommendationsById.get(id)).filter(Boolean);
+      const savedArtists = savedIds.map((id) => recommendationsById.get(id)).filter(Boolean);
+      const candidateQuery = new URLSearchParams({
+        select: recommendationSelect(),
+        order: 'created_at.desc',
+        limit: '500',
+      });
+      const candidates = await supabaseRequest(`/rest/v1/recommendations?${candidateQuery}`, { token });
+      const ranked = rankForYouRecommendations(candidates, {
+        userId: user.id,
+        followedUserIds: (followingRows || []).map((row) => row.following_id),
+        likedArtists,
+        savedArtists,
+      });
+      const pageRows = ranked.slice(offset, offset + limit);
+      const recommendations = await hydrateRecommendations(pageRows, user.id, token);
+      res.json({
+        recommendations,
+        hasMore: ranked.length > offset + pageRows.length,
+        nextOffset: offset + pageRows.length,
+      });
     } catch (error) {
       next(error);
     }
