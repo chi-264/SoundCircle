@@ -877,7 +877,7 @@ function FollowingPage({ config, session }) {
       <SectionHeading eyebrow="YOUR MUSIC CIRCLE" title="Following" description="Listeners whose song recommendations you want to keep up with." />
       {profiles.length === 0
         ? <div className="empty-state"><div className="empty-icon"><Icon name="users" /></div><h3>Your music circle is still growing.</h3><p>Search for a listener by username and follow them to see them here.</p><Link to="/search?type=people" className="button button-primary">Find people</Link></div>
-        : <div className="followed-list">{profiles.map((person) => <Link className="followed-person" to={`/users/${encodeURIComponent(person.username)}`} key={person.id}><Avatar profile={person} /><span><strong>@{person.username}</strong><small>{person.bio || 'Music lover'}</small></span><Icon name="arrow" size={17} /></Link>)}</div>}
+        : <div className="followed-list">{profiles.map((person) => <Link className="followed-person" to={`/users/${encodeURIComponent(person.username)}`} key={person.id}><Avatar profile={person} /><span className="followed-person-info"><strong>@{person.username}</strong><small>{person.bio || 'Music lover'}</small></span><Icon name="arrow" size={17} /></Link>)}</div>}
     </>
   );
 }

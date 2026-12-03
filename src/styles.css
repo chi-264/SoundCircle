@@ -297,7 +297,7 @@ img { display: block; max-width: 100%; }
 .followed-list { display: grid; gap: 9px; }
 .followed-person { display: flex; min-width: 0; align-items: center; gap: 12px; padding: 12px; border: 1px solid rgba(255,255,255,.07); border-radius: 13px; background: rgba(29,32,38,.85); }
 .followed-person:hover { border-color: rgba(167,139,250,.28); background: rgba(35,36,45,.92); }
-.followed-person > span { display: grid; min-width: 0; flex: 1; gap: 4px; }
+.followed-person-info { display: grid; min-width: 0; flex: 1; gap: 4px; }
 .followed-person strong { overflow: hidden; color: #e7e4ed; font-size: 12px; text-overflow: ellipsis; }
 .followed-person small { overflow: hidden; color: #92939d; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .followed-person > svg { color: #a99bd0; }
