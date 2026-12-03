@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { siApplemusic, siSpotify, siYoutubemusic } from 'simple-icons';
 import { MAX_FAVORITE_GENRES, MUSIC_GENRES } from '../music-genres.js';
 import './styles.css';
 
@@ -1080,9 +1081,9 @@ function songListeningLinks(song) {
   const query = [song.title, song.artist].filter(Boolean).join(' ').trim();
   if (!query) return [];
   return [
-    { label: 'Search Apple Music', href: `https://music.apple.com/search?${new URLSearchParams({ term: query })}` },
-    { label: 'Search Spotify', href: `https://open.spotify.com/search/${encodeURIComponent(query)}` },
-    { label: 'Search YouTube Music', href: `https://music.youtube.com/search?${new URLSearchParams({ q: query })}` },
+    { label: 'Search Apple Music', icon: siApplemusic, href: `https://music.apple.com/search?${new URLSearchParams({ term: query })}` },
+    { label: 'Search Spotify', icon: siSpotify, href: `https://open.spotify.com/search/${encodeURIComponent(query)}` },
+    { label: 'Search YouTube Music', icon: siYoutubemusic, href: `https://music.youtube.com/search?${new URLSearchParams({ q: query })}` },
   ];
 }
 
@@ -1775,7 +1776,7 @@ function SongDetailPage({ id, config, session, profile, notify }) {
         ) : (
           <blockquote className="detail-explanation">“{post.explanation}”</blockquote>
         )}
-        {listeningLinks.length > 0 && <div className="listening-links"><span>FIND THIS SONG</span><div>{listeningLinks.map((link) => <a key={link.label} href={link.href} target="_blank" rel="noopener noreferrer">{link.label}</a>)}</div></div>}
+        {listeningLinks.length > 0 && <div className="listening-links"><span>FIND THIS SONG</span><div>{listeningLinks.map((link) => <a key={link.label} href={link.href} target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" viewBox="0 0 24 24" style={{ color: `#${link.icon.hex}` }}><path d={link.icon.path} /></svg><span>{link.label}</span></a>)}</div></div>}
         <div className="detail-actions">
           <button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={toggleLike} disabled={post.preview}><Icon name="heart" /><span>{post.likesCount} likes</span></button>
           <Link to="#comments" className="action-button"><Icon name="message" /><span>{post.commentsCount} comments</span></Link>
