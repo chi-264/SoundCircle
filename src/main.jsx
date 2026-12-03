@@ -264,11 +264,12 @@ function App() {
 
   useEffect(() => {
     if (route.split('?')[0] !== '/auth/callback' || !config) return;
-    if (!supabaseClient) {
+    if (!config.supabaseUrl || !config.supabaseAnonKey) {
       notify('Social sign-in is unavailable because Supabase is not configured.');
       navigate('/login');
       return;
     }
+    if (!supabaseClient) return;
 
     let active = true;
     supabaseClient.auth.getSession()
