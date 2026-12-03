@@ -9,7 +9,7 @@ npm install
 cp .env.example .env
 ```
 
-Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`, then apply the SQL files in `supabase/migrations/` to your Supabase project in filename order using its SQL Editor or migration tooling. If `202612030001_mvp.sql` is already applied, apply the newer migration only.
+Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`, then apply the SQL files in `supabase/migrations/` to your Supabase project in filename order using its SQL Editor or migration tooling. If `202612030001_mvp.sql` is already applied, apply any newer migrations, including `202612030006_music_taste.sql`.
 
 Start the app:
 
@@ -55,4 +55,4 @@ User following, username search, and saved recommendations are Should-have featu
 
 ## Personalized discovery
 
-The Home feed includes For You and Latest views. For You uses a rule-based ranking from artists in a user's liked and saved recommendations, followed listeners, and community engagement, with a small artist-diversity preference. To keep the initial ranker bounded, it considers the latest 500 recommendations and up to 100 recent likes and saves. It does not yet use favorite-genre profiles because genre preferences are not currently stored in the catalog or profile.
+The Home feed includes For You and Latest views. For You uses a rule-based ranking from a user's favorite genres, artists in their liked and saved recommendations, followed listeners, and community engagement, with a small artist-diversity preference. Profile owners can choose up to eight favorite genres; available iTunes genre metadata is stored with new catalog songs and shown on song cards. Genre matching is best-effort where a catalog does not provide genre metadata. To keep the initial ranker bounded, it considers the latest 500 recommendations and up to 100 recent likes and saves.

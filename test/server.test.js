@@ -216,6 +216,15 @@ test('For You feed ranks liked artists and followed listeners with pagination an
     if (url === 'https://test.supabase.co/auth/v1/user') {
       return jsonResponse({ id: 'viewer' });
     }
+    if (requestUrl.pathname.endsWith('/rest/v1/profiles')) {
+      return jsonResponse([{
+        id: 'viewer',
+        username: 'viewer',
+        avatar_url: null,
+        bio: '',
+        favorite_genres: ['Jazz'],
+      }]);
+    }
     if (requestUrl.pathname.endsWith('/rest/v1/likes')) {
       return jsonResponse([{ recommendation_id: likedSeedId }]);
     }
@@ -273,6 +282,15 @@ test('For You feed ranks liked artists and followed listeners with pagination an
           comments: [],
         },
         {
+          id: '00000000-0000-4000-8000-000000000017',
+          user_id: 'other-user',
+          created_at: '2026-12-03T09:30:00Z',
+          songs: { id: 'song-7', title: 'Genre Match', artist: 'Jazz Artist', genre: 'Jazz' },
+          profiles: { username: 'jazz', avatar_url: null },
+          likes: [],
+          comments: [],
+        },
+        {
           id: otherRecId,
           user_id: 'other-user',
           created_at: '2026-12-03T08:00:00Z',
@@ -299,14 +317,111 @@ test('For You feed ranks liked artists and followed listeners with pagination an
     const unauthenticated = await fetch(`${server.baseUrl}/api/recommendations/for-you`);
     assert.equal(unauthenticated.status, 401);
 
-    const response = await fetch(`${server.baseUrl}/api/recommendations/for-you?limit=2&offset=1`, {
+    const response = await fetch(`${server.baseUrl}/api/recommendations/for-you?limit=3&offset=1`, {
       headers: { authorization: 'Bearer valid-token' },
     });
     assert.equal(response.status, 200);
     const data = await response.json();
-    assert.deepEqual(data.recommendations.map((item) => item.id), [followedRecId, likedDuplicateId]);
+    assert.deepEqual(data.recommendations.map((item) => item.id), [
+      '00000000-0000-4000-8000-000000000017',
+      likedDuplicateId,
+      followedRecId,
+    ]);
     assert.equal(data.hasMore, true);
-    assert.equal(data.nextOffset, 3);
+    assert.equal(data.nextOffset, 4);
+  } finally {
+    await server.close();
+  }
+});
+
+test('recommendation publishing persists genre verified by iTunes', async () => {
+  let insertedSong;
+  const server = await startTestServer(async (url, init = {}) => {
+    if (url === 'https://test.supabase.co/auth/v1/user') {
+      return jsonResponse({ id: 'user-1' });
+    }
+    if (url.startsWith('https://itunes.apple.com/lookup?')) {
+      return jsonResponse({
+        results: [{
+          wrapperType: 'track',
+          kind: 'song',
+          trackId: 42,
+          trackName: 'Blue in Green',
+          artistName: 'Miles Davis',
+          primaryGenreName: 'Jazz',
+        }],
+      });
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/songs?')) {
+      return jsonResponse([]);
+    }
+    if (url === 'https://test.supabase.co/rest/v1/songs' && init.method === 'POST') {
+      insertedSong = JSON.parse(init.body);
+      return jsonResponse([{ id: 'song-1' }]);
+    }
+    if (url === 'https://test.supabase.co/rest/v1/recommendations' && init.method === 'POST') {
+      return jsonResponse([{ id: 'recommendation-1' }]);
+    }
+    throw new Error(`Unexpected URL: ${init.method || 'GET'} ${url}`);
+  });
+
+  try {
+    const response = await fetch(`${server.baseUrl}/api/recommendations`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer valid-token', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        song: { provider: 'itunes', providerId: '42', genre: 'Metal' },
+        explanation: 'A thoughtful jazz standard.',
+      }),
+    });
+    assert.equal(response.status, 201);
+    assert.equal(insertedSong.genre, 'Jazz');
+  } finally {
+    await server.close();
+  }
+});
+
+test('profile updates validate and persist favorite genres', async () => {
+  let profilePatch;
+  const server = await startTestServer(async (url, init = {}) => {
+    if (url === 'https://test.supabase.co/auth/v1/user') {
+      return jsonResponse({ id: 'user-1' });
+    }
+    if (url.startsWith('https://test.supabase.co/rest/v1/profiles?') && init.method === 'PATCH') {
+      profilePatch = JSON.parse(init.body);
+      return jsonResponse([{ id: 'user-1', username: 'alice', favorite_genres: profilePatch.favorite_genres }]);
+    }
+    throw new Error(`Unexpected URL: ${init.method || 'GET'} ${url}`);
+  });
+
+  try {
+    const headers = { authorization: 'Bearer valid-token', 'content-type': 'application/json' };
+    const profileBody = { username: 'Alice', bio: '', avatarUrl: '' };
+    const invalidGenre = await fetch(`${server.baseUrl}/api/profile`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ ...profileBody, favoriteGenres: ['Not a genre'] }),
+    });
+    assert.equal(invalidGenre.status, 400);
+
+    const tooManyGenres = await fetch(`${server.baseUrl}/api/profile`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        ...profileBody,
+        favoriteGenres: ['Pop', 'Rock', 'Hip-Hop', 'R&B', 'Jazz', 'Classical', 'Electronic', 'Indie', 'Metal'],
+      }),
+    });
+    assert.equal(tooManyGenres.status, 400);
+
+    const updated = await fetch(`${server.baseUrl}/api/profile`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ ...profileBody, favoriteGenres: ['Jazz', 'K-Pop'] }),
+    });
+    assert.equal(updated.status, 200);
+    assert.deepEqual(profilePatch.favorite_genres, ['Jazz', 'K-Pop']);
+    assert.deepEqual((await updated.json()).profile.favorite_genres, ['Jazz', 'K-Pop']);
   } finally {
     await server.close();
   }

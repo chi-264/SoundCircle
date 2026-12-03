@@ -4,6 +4,7 @@ import { createServer as createViteServer } from 'vite';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MAX_FAVORITE_GENRES, MUSIC_GENRES } from './music-genres.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const musicBrainzUserAgent = 'SoundCircle/0.1.0 (https://github.com/chi-264/SoundCircle)';
@@ -91,7 +92,7 @@ export function mergeCatalogSongs(providerResults) {
 }
 
 function recommendationSelect() {
-  return 'id,user_id,song_id,explanation,created_at,profiles!recommendations_user_id_fkey(username,avatar_url),songs(id,title,artist,album,release_date,artwork_url),likes(user_id),comments(id)';
+  return 'id,user_id,song_id,explanation,created_at,profiles!recommendations_user_id_fkey(username,avatar_url),songs(id,title,artist,album,release_date,artwork_url,genre),likes(user_id),comments(id)';
 }
 
 function mapRecommendation(row, currentUserId) {
@@ -111,11 +112,25 @@ function mapRecommendation(row, currentUserId) {
   };
 }
 
+function genreTokens(genre) {
+  const tokens = normalizeCatalogText(genre).split(' ').filter(Boolean);
+  return tokens[0] === 'world' ? ['world'] : tokens;
+}
+
+function matchesFavoriteGenre(songGenre, favoriteGenres) {
+  const songTokens = new Set(genreTokens(songGenre));
+  return favoriteGenres.some((favorite) => {
+    const preferenceTokens = genreTokens(favorite);
+    return preferenceTokens.length > 0 && preferenceTokens.every((token) => songTokens.has(token));
+  });
+}
+
 export function rankForYouRecommendations(rows, {
   userId,
   followedUserIds = [],
   likedArtists = [],
   savedArtists = [],
+  favoriteGenres = [],
 } = {}) {
   const followedUsers = new Set(followedUserIds);
   const likedArtistNames = new Set(likedArtists.map(normalizeCatalogText).filter(Boolean));
@@ -128,6 +143,7 @@ export function rankForYouRecommendations(rows, {
       const score = (followedUsers.has(row.user_id) ? 15 : 0)
         + (artist && likedArtistNames.has(artist) ? 35 : 0)
         + (artist && savedArtistNames.has(artist) ? 20 : 0)
+        + (matchesFavoriteGenre(row.songs?.genre, favoriteGenres) ? 30 : 0)
         + (engagement >= 5 ? 10 : 0);
       return { row, artist, score };
     })
@@ -273,7 +289,7 @@ export async function createApp({
   }
 
   async function profileFor(user, token) {
-    const query = new URLSearchParams({ select: 'id,username,avatar_url,bio,created_at', id: `eq.${user.id}`, limit: '1' });
+    const query = new URLSearchParams({ select: 'id,username,avatar_url,bio,favorite_genres,created_at', id: `eq.${user.id}`, limit: '1' });
     const rows = await supabaseRequest(`/rest/v1/profiles?${query}`, { token });
     if (rows?.[0]) return rows[0];
 
@@ -295,7 +311,7 @@ export async function createApp({
   async function lookupProfileByUsername(username) {
     const escaped = username.replaceAll('\\', '\\\\').replaceAll('_', '\\_').replaceAll('%', '\\%');
     const query = new URLSearchParams({
-      select: 'id,username,avatar_url,bio,created_at',
+      select: 'id,username,avatar_url,bio,favorite_genres,created_at',
       username: `ilike.${escaped}`,
       limit: '5',
     });
@@ -432,6 +448,7 @@ export async function createApp({
       album: track.collectionName || null,
       release_date: normalizedCatalogDate(track.releaseDate),
       artwork_url: track.artworkUrl100 ? track.artworkUrl100.replace('100x100bb', '300x300bb') : null,
+      genre: track.primaryGenreName || null,
     };
   }
 
@@ -448,6 +465,7 @@ export async function createApp({
       album: data.album?.title || null,
       release_date: normalizedCatalogDate(data.release_date),
       artwork_url: data.album?.cover_xl || data.album?.cover_big || data.album?.cover_medium || null,
+      genre: null,
     };
   }
 
@@ -467,6 +485,7 @@ export async function createApp({
       album: release?.title || null,
       release_date: normalizedCatalogDate(recording['first-release-date'] || release?.date),
       artwork_url: null,
+      genre: null,
     };
   }
 
@@ -626,6 +645,7 @@ export async function createApp({
     try {
       const { limit, offset } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 50 });
       const { token, user } = await authenticatedUser(req);
+      const currentProfile = await profileFor(user, token);
       const userQuery = (table, select, limit) => {
         const query = new URLSearchParams({
           select,
@@ -673,6 +693,7 @@ export async function createApp({
         followedUserIds: (followingRows || []).map((row) => row.following_id),
         likedArtists,
         savedArtists,
+        favoriteGenres: currentProfile.favorite_genres || [],
       });
       const pageRows = ranked.slice(offset, offset + limit);
       const recommendations = await hydrateRecommendations(pageRows, user.id, token);
@@ -1224,17 +1245,33 @@ export async function createApp({
   app.put('/api/profile', async (req, res, next) => {
     try {
       const { token, user } = await authenticatedUser(req);
-      const { username, bio, avatarUrl } = req.body || {};
+      const { username, bio, avatarUrl, favoriteGenres } = req.body || {};
       if (!/^[a-zA-Z0-9_]{3,24}$/.test(username || '')) throw new HttpError(400, 'Username must be 3–24 letters, numbers, or underscores.');
       if (typeof bio !== 'string' || bio.length > 160) throw new HttpError(400, 'Bio must be 160 characters or fewer.');
       if (avatarUrl && (typeof avatarUrl !== 'string' || !/^https:\/\//i.test(avatarUrl))) {
         throw new HttpError(400, 'Profile picture URL must use HTTPS.');
       }
+      if (favoriteGenres !== undefined && (
+        !Array.isArray(favoriteGenres)
+        || favoriteGenres.length > MAX_FAVORITE_GENRES
+        || favoriteGenres.some((genre) => typeof genre !== 'string' || !MUSIC_GENRES.includes(genre))
+      )) {
+        throw new HttpError(400, `Choose up to ${MAX_FAVORITE_GENRES} genres from the available list.`);
+      }
+      const favoriteGenresUpdate = favoriteGenres === undefined
+        ? {}
+        : { favorite_genres: [...new Set(favoriteGenres)] };
       const rows = await supabaseRequest(`/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}`, {
         method: 'PATCH',
         token,
         prefer: 'return=representation',
-        body: { username: username.toLowerCase(), bio: bio.trim(), avatar_url: avatarUrl || null, updated_at: new Date().toISOString() },
+        body: {
+          username: username.toLowerCase(),
+          bio: bio.trim(),
+          avatar_url: avatarUrl || null,
+          ...favoriteGenresUpdate,
+          updated_at: new Date().toISOString(),
+        },
       });
       if (!rows?.[0]) throw new HttpError(500, 'Your profile could not be updated.');
       res.json({ profile: rows[0] });

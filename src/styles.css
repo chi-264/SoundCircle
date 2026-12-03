@@ -154,6 +154,7 @@ img { display: block; max-width: 100%; }
 .song-card-info h3 { overflow: hidden; margin: 0 0 5px; color: #f6f5f8; font: 800 21px/1.25 'Manrope', sans-serif; letter-spacing: -.65px; text-overflow: ellipsis; }
 .song-artist { margin: 0 0 4px; color: #d1d1d8; font-size: 12px; font-weight: 600; }
 .song-album { margin: 0; color: #858792; font-size: 10px; }
+.song-genre { display: inline-flex; margin: 9px 0 0; padding: 4px 8px; color: #c8b7f4; border: 1px solid rgba(167,139,250,.16); border-radius: 999px; background: rgba(139,92,246,.08); font-size: 9px; }
 .song-card-info blockquote { margin: 17px 0 2px; color: #bbbcc5; font-size: 12px; line-height: 1.65; }
 .recommendation-actions { display: flex; align-items: center; gap: 7px; margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.07); }
 .action-button { display: inline-flex; min-height: 32px; align-items: center; gap: 7px; padding: 0 9px; color: #9a9ba5; border: 1px solid transparent; border-radius: 9px; background: none; cursor: pointer; font-size: 11px; font-weight: 600; }
@@ -309,6 +310,8 @@ img { display: block; max-width: 100%; }
 .profile-header-copy h2 { margin: 0 0 4px; font: 700 18px 'Manrope',sans-serif; }
 .profile-header-copy p { margin: 0 0 7px; color: #a1a2ab; font-size: 11px; line-height: 1.5; }
 .profile-member { color: #71737d; font-size: 9px; }
+.favorite-genre-tags { display: flex; flex-wrap: wrap; gap: 5px; margin: 7px 0; padding: 0; list-style: none; }
+.favorite-genre-tags li { padding: 4px 8px; color: #c8b7f4; border: 1px solid rgba(167,139,250,.16); border-radius: 999px; background: rgba(139,92,246,.08); font-size: 9px; }
 .profile-stats { display: flex; gap: 8px; margin: -7px 0 18px; }
 .profile-stats button { display: inline-flex; min-height: 38px; align-items: center; gap: 6px; padding: 0 11px; color: #a9a7b3; border: 1px solid rgba(255,255,255,.07); border-radius: 10px; background: rgba(29,31,37,.7); cursor: pointer; font-size: 10px; }
 .profile-stats button:hover, .profile-stats button[aria-expanded="true"] { color: #e4d8ff; border-color: rgba(167,139,250,.3); background: rgba(167,139,250,.07); }
@@ -320,6 +323,16 @@ img { display: block; max-width: 100%; }
 .profile-edit-form input, .profile-edit-form textarea, .auth-card input { width: 100%; min-height: 42px; padding: 0 11px; color: #ededf2; border: 1px solid #363840; border-radius: 10px; outline: 0; background: #15171b; font-size: 11px; }
 .profile-edit-form textarea { min-height: 75px; resize: vertical; padding-top: 10px; }
 .profile-edit-form input:focus, .profile-edit-form textarea:focus, .auth-card input:focus { border-color: rgba(167,139,250,.55); box-shadow: 0 0 0 3px rgba(139,92,246,.08); }
+.favorite-genre-picker { min-width: 0; margin: 0; padding: 12px; border: 1px solid #363840; border-radius: 12px; }
+.favorite-genre-picker legend { padding: 0 5px; color: #c5c5ce; font-size: 10px; font-weight: 600; }
+.favorite-genre-options { display: flex; flex-wrap: wrap; gap: 7px; }
+.profile-edit-form .favorite-genre-option { position: relative; display: inline-flex !important; gap: 0; cursor: pointer; }
+.favorite-genre-option input { position: absolute; width: 1px; min-height: 1px; height: 1px; margin: 0; padding: 0; opacity: 0; }
+.favorite-genre-option span { display: inline-flex; min-height: 32px; align-items: center; padding: 0 10px; color: #a5a5ae; border: 1px solid #363840; border-radius: 999px; background: #15171b; font-size: 10px; transition: background .15s, border-color .15s, color .15s; }
+.favorite-genre-option input:checked + span { color: #e5dcff; border-color: rgba(167,139,250,.45); background: rgba(139,92,246,.17); }
+.favorite-genre-option input:focus-visible + span { outline: 2px solid #b39aff; outline-offset: 2px; }
+.favorite-genre-option input:disabled + span { opacity: .48; }
+.favorite-genre-picker small { display: block; margin-top: 10px; color: #858792; font-size: 9px; }
 .edit-form-heading, .profile-posts-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .edit-form-heading h3 { margin: 0; font: 700 14px 'Manrope',sans-serif; }
 .profile-posts-heading { margin: 25px 0 13px; }

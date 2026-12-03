@@ -1,0 +1,26 @@
+export const MAX_FAVORITE_GENRES = 8;
+
+export const MUSIC_GENRES = Object.freeze([
+  'Pop',
+  'Rock',
+  'Hip-Hop',
+  'R&B',
+  'Jazz',
+  'Classical',
+  'Electronic',
+  'Indie',
+  'Metal',
+  'Country',
+  'Folk',
+  'K-Pop',
+  'J-Pop',
+  'OPM',
+  'Latin',
+  'Reggae',
+  'Blues',
+  'World Music',
+  'Soundtrack',
+  'Alternative',
+  'Dance',
+  'Afrobeats',
+]);

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { MAX_FAVORITE_GENRES, MUSIC_GENRES } from '../music-genres.js';
 import './styles.css';
 
 const SESSION_KEY = 'soundcircle.session';
@@ -718,6 +719,7 @@ function RecommendationCard({ post, onLike, onSave }) {
           <h3>{song.title || 'Untitled song'}</h3>
           {song.artist && <p className="song-artist">{song.artist}</p>}
           {(song.album || year) && <p className="song-album">{[song.album, year].filter(Boolean).join(' · ')}</p>}
+          {song.genre && <p className="song-genre">{song.genre}</p>}
           <blockquote>{post.explanation}</blockquote>
         </div>
       </Link>
@@ -965,7 +967,7 @@ function SongResult({ song, onRecommend }) {
   return (
     <article className="song-result">
       <Artwork className="song-result-artwork" src={song.artworkUrl} alt={`${song.title} artwork`} />
-      <div className="song-result-info"><h3>{song.title}</h3><p>{song.artist || 'Artist unavailable'}{song.album ? ` · ${song.album}` : ''}</p>{song.releaseDate && <span>{new Date(song.releaseDate).getFullYear()}</span>}{song.sources?.length > 1 && <span>Matched by {song.sources.join(', ')}</span>}</div>
+      <div className="song-result-info"><h3>{song.title}</h3><p>{song.artist || 'Artist unavailable'}{song.album ? ` · ${song.album}` : ''}</p>{song.genre && <span>{song.genre}</span>}{song.releaseDate && <span>{new Date(song.releaseDate).getFullYear()}</span>}{song.sources?.length > 1 && <span>Matched by {song.sources.join(', ')}</span>}</div>
       <button type="button" className="button button-secondary button-small" onClick={onRecommend}><Icon name="plus" size={16} /> Recommend</button>
     </article>
   );
@@ -1531,9 +1533,24 @@ function ProfileConnections({ username, stats }) {
   );
 }
 
+function FavoriteGenreTags({ genres }) {
+  const selectedGenres = Array.isArray(genres) ? genres.filter((genre) => MUSIC_GENRES.includes(genre)) : [];
+  if (!selectedGenres.length) return null;
+  return (
+    <ul className="favorite-genre-tags" aria-label="Favorite genres">
+      {selectedGenres.map((genre) => <li key={genre}>{genre}</li>)}
+    </ul>
+  );
+}
+
 function ProfilePage({ config, session, profile, onProfileChange, onLogout, notify }) {
   const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState({ username: profile?.username || '', bio: profile?.bio || '', avatarUrl: profile?.avatar_url || '' });
+  const [form, setForm] = useState({
+    username: profile?.username || '',
+    bio: profile?.bio || '',
+    avatarUrl: profile?.avatar_url || '',
+    favoriteGenres: profile?.favorite_genres || [],
+  });
   const [recommendations, setRecommendations] = useState([]);
   const [stats, setStats] = useState(null);
   const [state, setState] = useState('loading');
@@ -1545,7 +1562,12 @@ function ProfilePage({ config, session, profile, onProfileChange, onLogout, noti
   const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
-    setForm({ username: profile?.username || '', bio: profile?.bio || '', avatarUrl: profile?.avatar_url || '' });
+    setForm({
+      username: profile?.username || '',
+      bio: profile?.bio || '',
+      avatarUrl: profile?.avatar_url || '',
+      favoriteGenres: profile?.favorite_genres || [],
+    });
   }, [profile]);
 
   useEffect(() => {
@@ -1596,6 +1618,17 @@ function ProfilePage({ config, session, profile, onProfileChange, onLogout, noti
     }
   }
 
+  function toggleFavoriteGenre(genre) {
+    setForm((current) => {
+      const currentGenres = Array.isArray(current.favoriteGenres) ? current.favoriteGenres : [];
+      if (currentGenres.includes(genre)) {
+        return { ...current, favoriteGenres: currentGenres.filter((item) => item !== genre) };
+      }
+      if (currentGenres.length >= MAX_FAVORITE_GENRES) return current;
+      return { ...current, favoriteGenres: [...currentGenres, genre] };
+    });
+  }
+
   if (!session) return <div className="empty-state"><div className="empty-icon"><Icon name="user" /></div><h3>Your profile is waiting</h3><p>Sign in to set up your username, picture, and bio.</p><Link to="/login" className="button button-primary">Log in</Link></div>;
   return (
     <>
@@ -1612,10 +1645,47 @@ function ProfilePage({ config, session, profile, onProfileChange, onLogout, noti
       />
       <section className="profile-header-card">
         <Avatar profile={profile} size="large" />
-        <div className="profile-header-copy"><h2>@{profile?.username}</h2><p>{profile?.bio || 'Add a bio to tell your music circle a little about you.'}</p><span className="profile-member">Member since {profile?.created_at ? new Date(profile.created_at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : 'recently'}</span></div>
+        <div className="profile-header-copy"><h2>@{profile?.username}</h2><p>{profile?.bio || 'Add a bio to tell your music circle a little about you.'}</p><FavoriteGenreTags genres={profile?.favorite_genres} /><span className="profile-member">Member since {profile?.created_at ? new Date(profile.created_at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : 'recently'}</span></div>
       </section>
       {state === 'ready' && <ProfileConnections username={profile.username} stats={stats} />}
-      {editing && <form className="profile-edit-form" onSubmit={saveProfile}><div className="edit-form-heading"><h3>Edit your profile</h3><button type="button" className="icon-button" onClick={() => { setEditing(false); setSaveError(''); }} aria-label="Close profile editor"><Icon name="close" /></button></div><label>Username<input value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} minLength={3} maxLength={24} pattern="[A-Za-z0-9_]+" required /></label><label>Profile picture URL <span className="muted">(optional, HTTPS)</span><input type="url" value={form.avatarUrl} onChange={(event) => setForm({ ...form, avatarUrl: event.target.value })} placeholder="https://…" /></label><label>Bio<textarea value={form.bio} onChange={(event) => setForm({ ...form, bio: event.target.value })} maxLength={160} placeholder="What kind of music do you love?" /></label>{saveError && <p className="form-error" role="alert">{saveError}</p>}<button className="button button-primary" type="submit" disabled={saveBusy}>{saveBusy ? 'Saving…' : 'Save profile'}</button></form>}
+      {editing && (
+        <form className="profile-edit-form" onSubmit={saveProfile}>
+          <div className="edit-form-heading">
+            <h3>Edit your profile</h3>
+            <button type="button" className="icon-button" onClick={() => {
+              setForm({
+                username: profile?.username || '',
+                bio: profile?.bio || '',
+                avatarUrl: profile?.avatar_url || '',
+                favoriteGenres: profile?.favorite_genres || [],
+              });
+              setEditing(false);
+              setSaveError('');
+            }} aria-label="Close profile editor"><Icon name="close" /></button>
+          </div>
+          <label>Username<input value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} minLength={3} maxLength={24} pattern="[A-Za-z0-9_]+" required /></label>
+          <label>Profile picture URL <span className="muted">(optional, HTTPS)</span><input type="url" value={form.avatarUrl} onChange={(event) => setForm({ ...form, avatarUrl: event.target.value })} placeholder="https://…" /></label>
+          <label>Bio<textarea value={form.bio} onChange={(event) => setForm({ ...form, bio: event.target.value })} maxLength={160} placeholder="What kind of music do you love?" /></label>
+          <fieldset className="favorite-genre-picker">
+            <legend>Favorite genres <span className="muted">(choose up to {MAX_FAVORITE_GENRES})</span></legend>
+            <div className="favorite-genre-options">
+              {MUSIC_GENRES.map((genre) => {
+                const checked = form.favoriteGenres.includes(genre);
+                const limitReached = form.favoriteGenres.length >= MAX_FAVORITE_GENRES;
+                return (
+                  <label className={`favorite-genre-option${checked ? ' selected' : ''}`} key={genre}>
+                    <input type="checkbox" checked={checked} disabled={!checked && limitReached} onChange={() => toggleFavoriteGenre(genre)} />
+                    <span>{genre}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <small>{form.favoriteGenres.length} of {MAX_FAVORITE_GENRES} selected. Preferences help personalize For You.</small>
+          </fieldset>
+          {saveError && <p className="form-error" role="alert">{saveError}</p>}
+          <button className="button button-primary" type="submit" disabled={saveBusy}>{saveBusy ? 'Saving…' : 'Save profile'}</button>
+        </form>
+      )}
       <div className="profile-posts-heading"><h2>Your recommendations</h2><div className="profile-posts-links"><Link to="/saved" className="text-link"><Icon name="bookmark" size={15} />Saved songs</Link><Link to="/create" className="text-link">Share a song <Icon name="arrow" size={15} /></Link></div></div>
       {state === 'loading' && <div className="skeleton-card" />}
       {state === 'error' && <div className="inline-error" role="alert">{error}</div>}
@@ -1676,7 +1746,7 @@ function PublicProfilePage({ username, config, session, profile, notify }) {
   return (
     <>
       <SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${data.profile.username}`} description={data.profile.bio || 'A music lover sharing songs with the community.'} action={!isOwnProfile && <FollowButton username={data.profile.username} session={session} notify={notify} />} />
-      <section className="profile-header-card"><Avatar profile={data.profile} size="large" /><div className="profile-header-copy"><h2>@{data.profile.username}</h2><p>{data.profile.bio}</p></div></section>
+      <section className="profile-header-card"><Avatar profile={data.profile} size="large" /><div className="profile-header-copy"><h2>@{data.profile.username}</h2><p>{data.profile.bio}</p><FavoriteGenreTags genres={data.profile.favorite_genres} /></div></section>
       <ProfileConnections username={data.profile.username} stats={data.stats} />
       <h2 className="profile-posts-heading">Song recommendations</h2>
       {data.recommendations.length ? data.recommendations.map((post) => <RecommendationCard key={post.id} post={post} onSave={() => toggleSave(post)} />) : <div className="empty-state compact"><h3>No recommendations yet</h3></div>}
