@@ -548,7 +548,6 @@ img { display: block; max-width: 100%; }
   .mobile-nav > :nth-child(7) { grid-column: 7; }
   .mobile-nav-item { display: grid; min-width: 0; justify-items: center; gap: 3px; color: #777984; font-size: 8px; }
   .mobile-nav-item.active { color: #c4b5fd; }
-  .mobile-saved-item span { display: none; }
   .save-action-button { gap: 0; padding: 0 7px; }
   .mobile-create { display: grid; width: 43px; height: 43px; place-items: center; color: white; border: 1px solid rgba(255,255,255,.19); border-radius: 15px; background: linear-gradient(145deg,#9b73f7,#7044d2); box-shadow: 0 5px 18px rgba(139,92,246,.32); }
   .section-heading { align-items: flex-start; flex-wrap: wrap; margin: 4px 0 18px; }

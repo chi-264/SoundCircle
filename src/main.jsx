@@ -574,7 +574,7 @@ function AppShell({ children, profile, session, onLogout }) {
         <Link to="/search" className={window.location.pathname === '/search' || window.location.pathname === '/people' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="search" size={21} /><span>Search</span></Link>
         <Link to="/create" className="mobile-create" aria-label="Share a song"><Icon name="plus" size={23} /></Link>
         <Link to="/following" className={window.location.pathname === '/following' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="users" size={21} /><span>Following</span></Link>
-        <Link to="/saved" className={window.location.pathname === '/saved' ? 'mobile-nav-item mobile-saved-item active' : 'mobile-nav-item mobile-saved-item'} aria-label="Music library"><Icon name="bookmark" size={21} /><span>Library</span></Link>
+        <Link to="/saved" className={window.location.pathname === '/saved' ? 'mobile-nav-item active' : 'mobile-nav-item'} aria-label="Music library"><Icon name="bookmark" size={21} /><span>Library</span></Link>
         <Link to={session ? '/profile' : '/login'} className={window.location.pathname === '/profile' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="user" size={21} /><span>Profile</span></Link>
       </nav>
     </div>
