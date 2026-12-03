@@ -310,20 +310,21 @@ test('For You feed ranks liked artists and followed listeners with pagination an
     if (requestUrl.pathname.endsWith('/rest/v1/likes')) {
       return jsonResponse([{ recommendation_id: likedSeedId }]);
     }
-    if (requestUrl.pathname.endsWith('/rest/v1/saved_recommendations')) {
-      return jsonResponse(requestUrl.searchParams.has('order')
-        ? [{ recommendation_id: savedSeedId }]
-        : []);
+    if (requestUrl.pathname.endsWith('/rest/v1/saved_music')) {
+      return jsonResponse([{ song_id: savedSeedId }]);
     }
     if (requestUrl.pathname.endsWith('/rest/v1/follows')) {
       return jsonResponse([{ following_id: 'followed-user' }]);
     }
     if (requestUrl.pathname.endsWith('/rest/v1/recommendations')
-      && requestUrl.searchParams.get('select') === 'id,songs(artist)') {
+      && requestUrl.searchParams.get('select') === 'songs(artist)') {
       return jsonResponse([
-        { id: likedSeedId, songs: { artist: 'Liked Artist' } },
-        { id: savedSeedId, songs: { artist: 'Saved Artist' } },
+        { songs: { artist: 'Liked Artist' } },
       ]);
+    }
+    if (requestUrl.pathname.endsWith('/rest/v1/songs')
+      && requestUrl.searchParams.get('select') === 'artist') {
+      return jsonResponse([{ artist: 'Saved Artist' }]);
     }
     if (requestUrl.pathname.endsWith('/rest/v1/recommendations')) {
       return jsonResponse([
@@ -411,6 +412,202 @@ test('For You feed ranks liked artists and followed listeners with pagination an
     ]);
     assert.equal(data.hasMore, true);
     assert.equal(data.nextOffset, 4);
+  } finally {
+    await server.close();
+  }
+});
+
+test('music library keeps statuses separate and saves recommendations by song', async () => {
+  const songId = '00000000-0000-4000-8000-000000000101';
+  const recommendationId = '00000000-0000-4000-8000-000000000102';
+  const libraryRow = {
+    id: '00000000-0000-4000-8000-000000000103',
+    song_id: songId,
+    status: 'want_to_listen',
+    created_at: '2026-12-03T12:00:00Z',
+    songs: { id: songId, title: 'Library Song', artist: 'Library Artist' },
+  };
+  const savedStatuses = [];
+  const server = await startTestServer(async (url, init = {}) => {
+    const requestUrl = new URL(url);
+    if (url === 'https://test.supabase.co/auth/v1/user') return jsonResponse({ id: 'viewer' });
+    if (requestUrl.pathname.endsWith('/rest/v1/recommendations')) return jsonResponse([{ song_id: songId }]);
+    if (requestUrl.pathname.endsWith('/rest/v1/songs')) return jsonResponse([{ id: songId, title: 'Library Song', artist: 'Library Artist' }]);
+    if (requestUrl.pathname.endsWith('/rest/v1/saved_music')) {
+      if (init.method === 'POST') {
+        const body = JSON.parse(init.body);
+        savedStatuses.push(body.status);
+        assert.equal(body.user_id, 'viewer');
+        assert.equal(body.song_id, songId);
+        return jsonResponse([{
+          id: libraryRow.id,
+          song_id: songId,
+          status: body.status,
+          created_at: libraryRow.created_at,
+        }]);
+      }
+      if (init.method === 'DELETE') return jsonResponse([{ id: libraryRow.id }]);
+      return jsonResponse([libraryRow, { ...libraryRow, id: 'another-entry', status: 'favorite' }]);
+    }
+    return jsonResponse([]);
+  });
+
+  try {
+    const headers = { authorization: 'Bearer valid-token' };
+    const listResponse = await fetch(`${server.baseUrl}/api/library?status=want_to_listen&limit=1`, { headers });
+    assert.equal(listResponse.status, 200);
+    const list = await listResponse.json();
+    assert.equal(list.items.length, 1);
+    assert.equal(list.items[0].song.title, 'Library Song');
+    assert.equal(list.hasMore, true);
+
+    const addResponse = await fetch(`${server.baseUrl}/api/library`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ recommendationId, status: 'favorite' }),
+    });
+    assert.equal(addResponse.status, 201);
+    assert.equal((await addResponse.json()).item.status, 'favorite');
+
+    const saveResponse = await fetch(`${server.baseUrl}/api/recommendations/${recommendationId}/save`, {
+      method: 'POST',
+      headers,
+    });
+    assert.equal(saveResponse.status, 204);
+    assert.deepEqual(savedStatuses, ['favorite', 'saved']);
+
+    const invalidStatus = await fetch(`${server.baseUrl}/api/library`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ songId, status: 'liked' }),
+    });
+    assert.equal(invalidStatus.status, 400);
+
+    const deleteResponse = await fetch(`${server.baseUrl}/api/library/${libraryRow.id}`, {
+      method: 'DELETE',
+      headers,
+    });
+    assert.equal(deleteResponse.status, 204);
+  } finally {
+    await server.close();
+  }
+});
+
+test('collections enforce owner-scoped management and expose public collections and favorites', async () => {
+  const collectionId = '00000000-0000-4000-8000-000000000201';
+  const songId = '00000000-0000-4000-8000-000000000202';
+  const itemId = '00000000-0000-4000-8000-000000000203';
+  const collection = {
+    id: collectionId,
+    user_id: 'viewer',
+    name: 'Late night',
+    description: 'Songs for late nights',
+    visibility: 'private',
+    profiles: { username: 'viewer' },
+  };
+  const server = await startTestServer(async (url, init = {}) => {
+    const requestUrl = new URL(url);
+    if (url === 'https://test.supabase.co/auth/v1/user') return jsonResponse({ id: 'viewer' });
+    if (requestUrl.pathname.endsWith('/rest/v1/profiles')) {
+      return jsonResponse([{ id: 'viewer', username: 'viewer' }]);
+    }
+    if (requestUrl.pathname.endsWith('/rest/v1/collections')) {
+      if (init.method === 'POST') {
+        const body = JSON.parse(init.body);
+        assert.equal(body.user_id, 'viewer');
+        assert.equal(body.visibility, 'private');
+        return jsonResponse([{ ...collection, ...body }]);
+      }
+      if (init.method === 'PATCH') {
+        assert.equal(requestUrl.searchParams.get('user_id'), 'eq.viewer');
+        return jsonResponse([{ ...collection, ...JSON.parse(init.body) }]);
+      }
+      if (init.method === 'DELETE') {
+        assert.equal(requestUrl.searchParams.get('user_id'), 'eq.viewer');
+        return jsonResponse([collection]);
+      }
+      if (requestUrl.searchParams.has('visibility')) {
+        assert.equal(requestUrl.searchParams.get('visibility'), 'eq.public');
+        return jsonResponse([{ ...collection, visibility: 'public' }]);
+      }
+      if (requestUrl.searchParams.get('select') === 'id') return jsonResponse([{ id: collectionId }]);
+      return jsonResponse([collection]);
+    }
+    if (requestUrl.pathname.endsWith('/rest/v1/collection_items')) {
+      if (init.method === 'POST') {
+        const body = JSON.parse(init.body);
+        assert.deepEqual(body, { collection_id: collectionId, song_id: songId });
+        return jsonResponse([{ id: itemId, ...body }]);
+      }
+      if (init.method === 'DELETE') return jsonResponse([{ id: itemId }]);
+      return jsonResponse([{ id: itemId, song_id: songId, added_at: '2026-12-03T12:00:00Z', songs: { id: songId, title: 'Night Song' } }]);
+    }
+    if (requestUrl.pathname.endsWith('/rest/v1/songs')) return jsonResponse([{ id: songId }]);
+    if (requestUrl.pathname.endsWith('/rest/v1/saved_music')) {
+      assert.equal(requestUrl.searchParams.get('status'), 'eq.favorite');
+      return jsonResponse([{ id: 'favorite-id', song_id: songId, status: 'favorite', songs: { id: songId, title: 'Night Song' } }]);
+    }
+    return jsonResponse([]);
+  });
+
+  try {
+    const auth = { authorization: 'Bearer valid-token', 'content-type': 'application/json' };
+    const createResponse = await fetch(`${server.baseUrl}/api/collections`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ name: 'Late night', description: 'Songs for late nights' }),
+    });
+    assert.equal(createResponse.status, 201);
+
+    const updateResponse = await fetch(`${server.baseUrl}/api/collections/${collectionId}`, {
+      method: 'PUT',
+      headers: auth,
+      body: JSON.stringify({ visibility: 'public' }),
+    });
+    assert.equal(updateResponse.status, 200);
+
+    const detailResponse = await fetch(`${server.baseUrl}/api/collections/${collectionId}?limit=10`, {
+      headers: { authorization: 'Bearer valid-token' },
+    });
+    assert.equal(detailResponse.status, 200);
+    assert.equal((await detailResponse.json()).items[0].song.title, 'Night Song');
+
+    const addResponse = await fetch(`${server.baseUrl}/api/collections/${collectionId}/items`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ songId }),
+    });
+    assert.equal(addResponse.status, 201);
+
+    const removeResponse = await fetch(`${server.baseUrl}/api/collections/${collectionId}/items/${itemId}`, {
+      method: 'DELETE',
+      headers: { authorization: 'Bearer valid-token' },
+    });
+    assert.equal(removeResponse.status, 204);
+
+    const publicResponse = await fetch(`${server.baseUrl}/api/profiles/viewer/collections`);
+    assert.equal(publicResponse.status, 200);
+    assert.equal((await publicResponse.json()).collections[0].visibility, 'public');
+
+    const favoritesResponse = await fetch(`${server.baseUrl}/api/profiles/viewer/library?status=favorite`);
+    assert.equal(favoritesResponse.status, 200);
+    assert.equal((await favoritesResponse.json()).items[0].status, 'favorite');
+
+    const invalidStatus = await fetch(`${server.baseUrl}/api/profiles/viewer/library?status=saved`);
+    assert.equal(invalidStatus.status, 403);
+
+    const deleteResponse = await fetch(`${server.baseUrl}/api/collections/${collectionId}`, {
+      method: 'DELETE',
+      headers: { authorization: 'Bearer valid-token' },
+    });
+    assert.equal(deleteResponse.status, 204);
+
+    const invalidCollection = await fetch(`${server.baseUrl}/api/collections`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ name: '  ' }),
+    });
+    assert.equal(invalidCollection.status, 400);
   } finally {
     await server.close();
   }
@@ -534,7 +731,7 @@ test('recommendation and comment edit/delete enforce ownership and validation', 
         },
       ]);
     }
-    if (url.startsWith('https://test.supabase.co/rest/v1/saved_recommendations?')) {
+    if (url.startsWith('https://test.supabase.co/rest/v1/saved_music?')) {
       return jsonResponse([]);
     }
     if (url.startsWith('https://test.supabase.co/rest/v1/recommendations?') && init.method === 'DELETE') {
@@ -643,7 +840,7 @@ test('following recommendations batches more than 100 followed users', async () 
         },
       ]);
     }
-    if (url.startsWith('https://test.supabase.co/rest/v1/saved_recommendations?')) {
+    if (url.startsWith('https://test.supabase.co/rest/v1/saved_music?')) {
       return jsonResponse([]);
     }
     throw new Error(`Unexpected URL: ${url}`);

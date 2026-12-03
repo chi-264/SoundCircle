@@ -377,6 +377,8 @@ function App() {
     page = <SavedPage {...pageProps} />;
   } else if (pathname === '/profile') {
     page = <ProfilePage {...pageProps} />;
+  } else if (pathname.startsWith('/collections/')) {
+    page = <CollectionPage id={decodeURIComponent(pathname.slice('/collections/'.length))} {...pageProps} />;
   } else if (pathname.startsWith('/users/')) {
     page = <PublicProfilePage username={decodeURIComponent(pathname.slice('/users/'.length))} {...pageProps} />;
   } else if (pathname.startsWith('/song/')) {
@@ -434,7 +436,7 @@ function AppShell({ children, profile, session, onLogout }) {
           <Link to="/discover" className={window.location.pathname === '/discover' ? 'nav-item active' : 'nav-item'}><Icon name="music" />Discover</Link>
           <Link to="/search" className={window.location.pathname === '/search' || window.location.pathname === '/people' ? 'nav-item active' : 'nav-item'}><Icon name="search" />Search</Link>
           <Link to="/following" className={window.location.pathname === '/following' ? 'nav-item active' : 'nav-item'}><Icon name="users" />Following</Link>
-          <Link to="/saved" className={window.location.pathname === '/saved' ? 'nav-item active' : 'nav-item'}><Icon name="bookmark" />Saved songs</Link>
+          <Link to="/saved" className={window.location.pathname === '/saved' ? 'nav-item active' : 'nav-item'}><Icon name="bookmark" />Music library</Link>
           <Link to="/profile" className={window.location.pathname === '/profile' ? 'nav-item active' : 'nav-item'}><Icon name="user" />Profile</Link>
         </nav>
         <div className="sidebar-create">
@@ -1248,6 +1250,8 @@ function SongDetailPage({ id, config, session, profile, notify }) {
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
   const [saveBusy, setSaveBusy] = useState(false);
+  const [libraryItems, setLibraryItems] = useState([]);
+  const [libraryBusy, setLibraryBusy] = useState('');
   const [editingPost, setEditingPost] = useState(false);
   const [editExplanation, setEditExplanation] = useState('');
   const [postBusy, setPostBusy] = useState(false);
@@ -1274,6 +1278,18 @@ function SongDetailPage({ id, config, session, profile, notify }) {
     return () => { active = false; };
   }, [id, config, session, previewPost]);
 
+  useEffect(() => {
+    if (previewPost || !session || !config?.supabaseConfigured) {
+      setLibraryItems([]);
+      return undefined;
+    }
+    let active = true;
+    api(`/api/library?recommendationId=${encodeURIComponent(id)}&limit=5`, { session })
+      .then((data) => { if (active) setLibraryItems(data.items); })
+      .catch((requestError) => { if (active) notify(requestError.message); });
+    return () => { active = false; };
+  }, [id, config, session, previewPost, notify]);
+
   async function toggleLike() {
     if (!session) { notify('Sign in to like a recommendation.'); navigate('/login'); return; }
     const liked = !post.liked;
@@ -1298,6 +1314,25 @@ function SongDetailPage({ id, config, session, profile, notify }) {
       notify(requestError.message);
     } finally {
       setSaveBusy(false);
+    }
+  }
+
+  async function toggleLibraryStatus(status) {
+    if (!session) { notify('Sign in to organize songs in your library.'); navigate('/login'); return; }
+    const existing = libraryItems.find((item) => item.status === status);
+    setLibraryBusy(status);
+    try {
+      if (existing) {
+        await api(`/api/library/${existing.id}`, { method: 'DELETE', session });
+        setLibraryItems((current) => current.filter((item) => item.id !== existing.id));
+      } else {
+        const data = await api('/api/library', { method: 'POST', session, body: { recommendationId: id, status } });
+        setLibraryItems((current) => [...current.filter((item) => item.status !== status), data.item]);
+      }
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setLibraryBusy('');
     }
   }
 
@@ -1423,6 +1458,8 @@ function SongDetailPage({ id, config, session, profile, notify }) {
           <button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={toggleLike} disabled={post.preview}><Icon name="heart" /><span>{post.likesCount} likes</span></button>
           <Link to="#comments" className="action-button"><Icon name="message" /><span>{post.commentsCount} comments</span></Link>
           <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={toggleSave} disabled={post.preview || saveBusy} aria-pressed={Boolean(post.saved)}><Icon name="bookmark" /><span>{saveBusy ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save song'}</span></button>
+          <button type="button" className={`action-button ${libraryItems.some((item) => item.status === 'want_to_listen') ? 'saved' : ''}`} onClick={() => toggleLibraryStatus('want_to_listen')} disabled={post.preview || libraryBusy !== ''} aria-pressed={libraryItems.some((item) => item.status === 'want_to_listen')}>{libraryBusy === 'want_to_listen' ? 'Updating…' : libraryItems.some((item) => item.status === 'want_to_listen') ? 'Want to Listen ✓' : 'Want to Listen'}</button>
+          <button type="button" className={`action-button ${libraryItems.some((item) => item.status === 'favorite') ? 'liked' : ''}`} onClick={() => toggleLibraryStatus('favorite')} disabled={post.preview || libraryBusy !== ''} aria-pressed={libraryItems.some((item) => item.status === 'favorite')}>{libraryBusy === 'favorite' ? 'Updating…' : libraryItems.some((item) => item.status === 'favorite') ? 'Favorite ✓' : 'Add to Favorites'}</button>
           {isOwner && !editingPost && (
             <div className="owner-actions">
               <button type="button" className="button button-secondary button-small" onClick={() => { setEditExplanation(post.explanation || ''); setEditingPost(true); setConfirmDeletePost(false); }}>Edit</button>
@@ -1563,39 +1600,341 @@ function FollowingPage({ config, session, notify }) {
 }
 
 function SavedPage({ config, session, notify }) {
-  const [recommendations, setRecommendations] = useState([]);
+  const [section, setSection] = useState('saved');
+  const [items, setItems] = useState([]);
+  const [collections, setCollections] = useState([]);
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [collectionForm, setCollectionForm] = useState({ name: '', description: '', visibility: 'private' });
+  const [collectionBusy, setCollectionBusy] = useState(false);
 
   useEffect(() => {
     if (!session) { setState('signed-out'); return; }
     if (!config?.supabaseConfigured) { setState('preview'); return; }
     let active = true;
-    api('/api/saved-recommendations', { session })
-      .then((data) => { if (active) { setRecommendations(data.recommendations); setState('ready'); } })
+    setState('loading');
+    const libraryRequest = section === 'collections'
+      ? Promise.resolve({ items: [], hasMore: false, nextOffset: 0 })
+      : api(`/api/library?status=${section}&limit=50&offset=0`, { session });
+    Promise.all([libraryRequest, api('/api/collections', { session })])
+      .then(([libraryData, collectionData]) => {
+        if (!active) return;
+        setItems(libraryData.items);
+        setHasMore(Boolean(libraryData.hasMore));
+        setNextOffset(libraryData.nextOffset ?? libraryData.items.length);
+        setCollections(collectionData.collections);
+        setState('ready');
+      })
       .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
     return () => { active = false; };
-  }, [config, session]);
+  }, [config, session, section]);
 
-  async function removeSaved(post) {
+  async function removeLibraryItem(item) {
     try {
-      await api(`/api/recommendations/${post.id}/save`, { method: 'DELETE', session });
-      setRecommendations((current) => current.filter((item) => item.id !== post.id));
+      await api(`/api/library/${item.id}`, { method: 'DELETE', session });
+      setItems((current) => current.filter((entry) => entry.id !== item.id));
     } catch (requestError) {
       notify(requestError.message);
     }
   }
 
+  async function addToCollection(item, collectionId) {
+    try {
+      await api(`/api/collections/${collectionId}/items`, {
+        method: 'POST',
+        session,
+        body: { songId: item.song_id },
+      });
+      notify('Added to collection.');
+    } catch (requestError) {
+      notify(requestError.message);
+    }
+  }
+
+  async function loadMore() {
+    setLoadingMore(true);
+    try {
+      const data = await api(`/api/library?status=${section}&limit=50&offset=${nextOffset}`, { session });
+      setItems((current) => [...current, ...data.items]);
+      setHasMore(Boolean(data.hasMore));
+      setNextOffset(data.nextOffset ?? (nextOffset + data.items.length));
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  async function createCollection(event) {
+    event.preventDefault();
+    setCollectionBusy(true);
+    try {
+      const data = await api('/api/collections', { method: 'POST', session, body: collectionForm });
+      setCollections((current) => [data.collection, ...current]);
+      setCollectionForm({ name: '', description: '', visibility: 'private' });
+      notify('Collection created.');
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setCollectionBusy(false);
+    }
+  }
+
   if (state === 'loading') return <div className="loading-stack" aria-label="Loading saved songs"><div className="skeleton-card" /></div>;
-  if (state === 'signed-out') return <div className="empty-state"><div className="empty-icon"><Icon name="bookmark" /></div><h3>Your saved songs, all in one place.</h3><p>Log in to save recommendations and come back to them anytime.</p><Link to="/login" className="button button-primary">Log in</Link></div>;
-  if (state === 'preview') return <><ConfigNotice config={config} /><div className="empty-state"><h3>Connect to save recommendations</h3><p>Your saved songs will appear here when the community database is connected.</p></div></>;
-  if (state === 'error') return <div className="inline-error" role="alert"><strong>Couldn’t load your saved songs.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>;
+  if (state === 'signed-out') return <div className="empty-state"><div className="empty-icon"><Icon name="bookmark" /></div><h3>Your music library, all in one place.</h3><p>Log in to save music, build your listening queue, and create collections.</p><Link to="/login" className="button button-primary">Log in</Link></div>;
+  if (state === 'preview') return <><ConfigNotice config={config} /><div className="empty-state"><h3>Connect to build your library</h3><p>Your saved music, listening queue, favorites, and collections appear here when the community database is connected.</p></div></>;
+  if (state === 'error') return <div className="inline-error" role="alert"><strong>Couldn’t load your music library.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>;
   return (
     <>
-      <SectionHeading eyebrow="YOUR LISTENING SHELF" title="Saved songs" description="Recommendations you’ve saved to revisit later." />
-      {recommendations.length === 0
-        ? <div className="empty-state"><div className="empty-icon"><Icon name="bookmark" /></div><h3>Your saved shelf is empty.</h3><p>Save a recommendation from the feed or a song’s story to keep it here.</p><Link to="/home" className="button button-primary">Explore recommendations</Link></div>
-        : recommendations.map((post) => <RecommendationCard key={post.id} post={post} onSave={() => removeSaved(post)} />)}
+      <SectionHeading eyebrow="YOUR LISTENING SHELF" title="Music library" description="Keep songs you love, track what you want to hear, and organize discoveries into collections." />
+      <div className="search-tabs library-tabs" role="group" aria-label="Music library sections">
+        {[['saved', 'Saved Music'], ['want_to_listen', 'Want to Listen'], ['favorite', 'My Favorites'], ['collections', 'Collections']].map(([value, label]) => (
+          <button key={value} type="button" className={`search-tab${section === value ? ' active' : ''}`} aria-pressed={section === value} onClick={() => setSection(value)}>{label}</button>
+        ))}
+      </div>
+      {section === 'collections' ? (
+        <>
+          <form className="collection-form" onSubmit={createCollection}>
+            <h2>Create a collection</h2>
+            <label>Collection name<input value={collectionForm.name} onChange={(event) => setCollectionForm((current) => ({ ...current, name: event.target.value }))} maxLength={60} required /></label>
+            <label>Description <span className="muted">(optional)</span><textarea value={collectionForm.description} onChange={(event) => setCollectionForm((current) => ({ ...current, description: event.target.value }))} maxLength={300} /></label>
+            <label>Visibility<select value={collectionForm.visibility} onChange={(event) => setCollectionForm((current) => ({ ...current, visibility: event.target.value }))}><option value="private">Private</option><option value="public">Public</option></select></label>
+            <button type="submit" className="button button-primary" disabled={collectionBusy || !collectionForm.name.trim()}>{collectionBusy ? 'Creating…' : 'Create collection'}</button>
+          </form>
+          {collections.length === 0
+            ? <div className="empty-state compact"><h3>No collections yet</h3><p>Create a collection, then add songs from your library.</p></div>
+            : <div className="collection-list">{collections.map((collection) => <CollectionCard key={collection.id} collection={collection} />)}</div>}
+        </>
+      ) : (
+        <>
+          {items.length === 0
+            ? <div className="empty-state"><div className="empty-icon"><Icon name={section === 'favorite' ? 'heart' : 'bookmark'} /></div><h3>{section === 'saved' ? 'Your saved shelf is empty.' : section === 'favorite' ? 'No favorites yet.' : 'Your listening queue is clear.'}</h3><p>{section === 'saved' ? 'Save a recommendation to keep its song here.' : section === 'favorite' ? 'Mark songs as favorites from their story pages.' : 'Add songs you plan to explore later.'}</p><Link to="/discover" className="button button-primary">Explore recommendations</Link></div>
+            : <div className="library-song-list">{items.map((item) => <LibrarySongCard key={item.id} item={item} collections={collections} onRemove={removeLibraryItem} onAddToCollection={addToCollection} />)}</div>}
+          {hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more'}</button></div>}
+        </>
+      )}
+    </>
+  );
+}
+
+function LibrarySongCard({ item, collections, onRemove, onAddToCollection, removable = true, statusLabel: customStatusLabel = '' }) {
+  const song = item.song || {};
+  const links = songListeningLinks(song);
+  const statusLabel = customStatusLabel || { saved: 'Saved Music', want_to_listen: 'Want to Listen', favorite: 'My Favorites' }[item.status];
+  return (
+    <article className="library-song-card">
+      <Artwork className="library-song-artwork" src={song.artwork_url} alt={`${song.title || 'Song'} cover artwork`} />
+      <div className="library-song-info">
+        <strong>{song.title || 'Untitled song'}</strong>
+        <span>{[song.artist, song.album, song.genre].filter(Boolean).join(' · ') || 'Song metadata'}</span>
+        <small>{statusLabel} · Added {relativeTime(item.created_at)}</small>
+        <div className="library-song-links">{links.map((link) => <a key={link.label} href={link.href} target="_blank" rel="noopener noreferrer">{link.label}</a>)}</div>
+      </div>
+      <div className="library-song-actions">
+        {collections.length > 0 && <label><span className="sr-only">Add {song.title || 'song'} to a collection</span><select defaultValue="" onChange={(event) => { if (event.target.value) onAddToCollection?.(item, event.target.value); event.target.value = ''; }}><option value="">Add to collection…</option>{collections.map((collection) => <option key={collection.id} value={collection.id}>{collection.name}</option>)}</select></label>}
+        {removable && onRemove && <button type="button" className="button button-secondary button-small" onClick={() => onRemove(item)}>Remove</button>}
+      </div>
+    </article>
+  );
+}
+
+function CollectionCard({ collection }) {
+  return (
+    <Link to={`/collections/${collection.id}`} className="collection-card">
+      <span className="collection-card-icon"><Icon name="bookmark" /></span>
+      <span className="collection-card-copy"><strong>{collection.name}</strong><small>{collection.description || 'A personal music collection'}</small></span>
+      <span className={`collection-visibility ${collection.visibility}`}>{collection.visibility}</span>
+    </Link>
+  );
+}
+
+function ProfileLibrarySections({ collections, favorites, isOwner = false }) {
+  return (
+    <section className="profile-library-sections">
+      <div>
+        <div className="profile-posts-heading"><h2>Favorite Music</h2></div>
+        {favorites.length
+          ? <div className="library-song-list">{favorites.map((item) => <LibrarySongCard key={item.id} item={item} collections={[]} removable={false} />)}</div>
+          : <p className="profile-library-empty">No favorite songs shared yet.</p>}
+      </div>
+      <div>
+        <div className="profile-posts-heading"><h2>Public collections</h2>{isOwner && <Link to="/saved" className="text-link">Manage library</Link>}</div>
+        {collections.length
+          ? <div className="collection-list">{collections.map((collection) => <CollectionCard key={collection.id} collection={collection} />)}</div>
+          : <p className="profile-library-empty">No public collections yet.</p>}
+      </div>
+    </section>
+  );
+}
+
+function CollectionPage({ id, config, session, profile, notify }) {
+  const [collection, setCollection] = useState(null);
+  const [items, setItems] = useState([]);
+  const [libraryItems, setLibraryItems] = useState([]);
+  const [libraryHasMore, setLibraryHasMore] = useState(false);
+  const [libraryNextOffset, setLibraryNextOffset] = useState(0);
+  const [state, setState] = useState('loading');
+  const [error, setError] = useState('');
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [selectedSong, setSelectedSong] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [editForm, setEditForm] = useState({ name: '', description: '', visibility: 'private' });
+  const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    if (!config?.supabaseConfigured) { setState('preview'); return undefined; }
+    let active = true;
+    setState('loading');
+    setLibraryItems([]);
+    setLibraryHasMore(false);
+    setLibraryNextOffset(0);
+    api(`/api/collections/${encodeURIComponent(id)}?limit=50&offset=0`, { session })
+      .then(async (data) => {
+        if (!active) return;
+        setCollection(data.collection);
+        setEditForm({ name: data.collection.name, description: data.collection.description, visibility: data.collection.visibility });
+        setItems(data.items);
+        setHasMore(Boolean(data.hasMore));
+        setNextOffset(data.nextOffset ?? data.items.length);
+        setState('ready');
+        if (session && data.collection.user_id === profile?.id) {
+          try {
+            const libraryData = await api('/api/library?limit=50&offset=0', { session });
+            if (active) {
+              setLibraryItems(libraryData.items);
+              setLibraryHasMore(Boolean(libraryData.hasMore));
+              setLibraryNextOffset(libraryData.nextOffset ?? libraryData.items.length);
+            }
+          } catch (requestError) {
+            if (active) notify(requestError.message);
+          }
+        }
+      })
+      .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
+    return () => { active = false; };
+  }, [id, config, session, profile?.id, notify]);
+
+  async function loadMore() {
+    setLoadingMore(true);
+    try {
+      const data = await api(`/api/collections/${encodeURIComponent(id)}?limit=50&offset=${nextOffset}`, { session });
+      setItems((current) => [...current, ...data.items]);
+      setHasMore(Boolean(data.hasMore));
+      setNextOffset(data.nextOffset ?? (nextOffset + data.items.length));
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  async function loadMoreLibrary() {
+    setBusy(true);
+    try {
+      const data = await api(`/api/library?limit=50&offset=${libraryNextOffset}`, { session });
+      setLibraryItems((current) => [...current, ...data.items]);
+      setLibraryHasMore(Boolean(data.hasMore));
+      setLibraryNextOffset(data.nextOffset ?? (libraryNextOffset + data.items.length));
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addSong() {
+    if (!selectedSong) return;
+    setBusy(true);
+    try {
+      await api(`/api/collections/${encodeURIComponent(id)}/items`, { method: 'POST', session, body: { songId: selectedSong } });
+      const data = await api(`/api/collections/${encodeURIComponent(id)}?limit=50&offset=0`, { session });
+      setItems(data.items);
+      setHasMore(Boolean(data.hasMore));
+      setNextOffset(data.nextOffset ?? data.items.length);
+      setSelectedSong('');
+      notify('Added to collection.');
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeItem(item) {
+    try {
+      await api(`/api/collections/${encodeURIComponent(id)}/items/${encodeURIComponent(item.id)}`, { method: 'DELETE', session });
+      setItems((current) => current.filter((entry) => entry.id !== item.id));
+    } catch (requestError) {
+      notify(requestError.message);
+    }
+  }
+
+  async function saveCollection(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const data = await api(`/api/collections/${encodeURIComponent(id)}`, { method: 'PUT', session, body: editForm });
+      setCollection(data.collection);
+      setEditing(false);
+      notify('Collection updated.');
+    } catch (requestError) {
+      notify(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteCollection() {
+    setBusy(true);
+    try {
+      await api(`/api/collections/${encodeURIComponent(id)}`, { method: 'DELETE', session });
+      notify('Collection deleted.');
+      navigate('/saved');
+    } catch (requestError) {
+      notify(requestError.message);
+      setBusy(false);
+    }
+  }
+
+  async function shareCollection() {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/collections/${id}`);
+      notify('Collection link copied.');
+    } catch {
+      notify('Could not copy the collection link. Copy the page URL to share it.');
+    }
+  }
+
+  if (state === 'loading') return <div className="loading-stack" aria-label="Loading collection"><div className="skeleton-card" /></div>;
+  if (state === 'preview') return <><ConfigNotice config={config} /><div className="empty-state"><h3>Connect to view collections</h3></div></>;
+  if (state === 'error') return <div className="inline-error" role="alert"><strong>Couldn’t load this collection.</strong><span>{error}</span><Link to="/saved" className="text-link">Back to your library</Link></div>;
+  if (!collection) return <div className="empty-state"><h3>Collection not found</h3><Link to="/discover" className="text-link">Discover music</Link></div>;
+
+  const isOwner = Boolean(profile?.id && collection.user_id === profile.id);
+  const availableSongs = [...new Map(libraryItems.map((item) => [item.song_id, item])).values()]
+    .filter((item) => !items.some((existing) => existing.song_id === item.song_id));
+
+  return (
+    <>
+      <Link to="/saved" className="back-link">← Back to your library</Link>
+      <SectionHeading eyebrow="MUSIC COLLECTION" title={collection.name} description={collection.description || 'A collection of songs shared through SoundCircle.'} action={<div className="section-actions">{collection.visibility === 'public' && <button type="button" className="button button-secondary button-small" onClick={shareCollection}>Copy link</button>}{isOwner && <button type="button" className="button button-secondary button-small" onClick={() => setEditing((current) => !current)}>{editing ? 'Cancel edit' : 'Edit collection'}</button>}</div>} />
+      <div className="collection-owner-line"><span>{collection.profiles?.username ? `Created by @${collection.profiles.username}` : 'Community collection'}</span><span className={`collection-visibility ${collection.visibility}`}>{collection.visibility}</span></div>
+      {editing && isOwner && <form className="collection-form" onSubmit={saveCollection}>
+        <label>Collection name<input value={editForm.name} onChange={(event) => setEditForm((current) => ({ ...current, name: event.target.value }))} maxLength={60} required /></label>
+        <label>Description<textarea value={editForm.description} onChange={(event) => setEditForm((current) => ({ ...current, description: event.target.value }))} maxLength={300} /></label>
+        <label>Visibility<select value={editForm.visibility} onChange={(event) => setEditForm((current) => ({ ...current, visibility: event.target.value }))}><option value="private">Private</option><option value="public">Public</option></select></label>
+        <div className="section-actions"><button type="submit" className="button button-primary button-small" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button><button type="button" className="button button-danger button-small" onClick={() => setConfirmDelete(true)}>Delete collection</button></div>
+      </form>}
+      {confirmDelete && <div className="inline-confirm" role="alert"><span>Delete this collection and its items?</span><button type="button" className="button button-secondary button-small" onClick={() => setConfirmDelete(false)} disabled={busy}>Keep it</button><button type="button" className="button button-danger button-small" onClick={deleteCollection} disabled={busy}>{busy ? 'Deleting…' : 'Delete'}</button></div>}
+      {isOwner && availableSongs.length > 0 && <div className="collection-add-row"><label htmlFor="collection-song-select">Add a song from your library</label><select id="collection-song-select" value={selectedSong} onChange={(event) => setSelectedSong(event.target.value)}><option value="">Choose a song…</option>{availableSongs.map((item) => <option key={item.song_id} value={item.song_id}>{item.song?.title || 'Untitled song'} — {item.song?.artist || 'Unknown artist'}</option>)}</select><button type="button" className="button button-primary button-small" onClick={addSong} disabled={busy || !selectedSong}>{busy ? 'Adding…' : 'Add song'}</button>{libraryHasMore && <button type="button" className="button button-secondary button-small" onClick={loadMoreLibrary} disabled={busy}>Load more songs</button>}</div>}
+      {items.length === 0 ? <div className="empty-state compact"><h3>This collection is empty.</h3>{isOwner && <p>Save music to your library first, then add songs here.</p>}</div> : <div className="library-song-list">{items.map((item) => <LibrarySongCard key={item.id} item={{ ...item, status: 'saved' }} collections={[]} onRemove={() => removeItem(item)} removable={isOwner} statusLabel="Collection item" />)}</div>}
+      {hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more'}</button></div>}
     </>
   );
 }
@@ -1724,6 +2063,8 @@ function ProfilePage({ config, session, profile, onProfileChange, onLogout, noti
     favoriteGenres: profile?.favorite_genres || [],
   });
   const [recommendations, setRecommendations] = useState([]);
+  const [profileCollections, setProfileCollections] = useState([]);
+  const [favoriteMusic, setFavoriteMusic] = useState([]);
   const [stats, setStats] = useState(null);
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
@@ -1757,6 +2098,24 @@ function ProfilePage({ config, session, profile, onProfileChange, onLogout, noti
       .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
     return () => { active = false; };
   }, [profile?.username, config, session]);
+
+  useEffect(() => {
+    if (!session || !profile?.username || !config?.supabaseConfigured) {
+      setProfileCollections([]);
+      setFavoriteMusic([]);
+      return undefined;
+    }
+    let active = true;
+    Promise.all([
+      api('/api/collections', { session }),
+      api('/api/library?status=favorite&limit=20&offset=0', { session }),
+    ]).then(([collectionData, libraryData]) => {
+      if (!active) return;
+      setProfileCollections(collectionData.collections.filter((item) => item.visibility === 'public'));
+      setFavoriteMusic(libraryData.items);
+    }).catch((requestError) => { if (active) notify(requestError.message); });
+    return () => { active = false; };
+  }, [session, profile?.username, config, notify]);
 
   const toggleSave = useRecommendationSave(setRecommendations, session, notify);
 
@@ -1820,6 +2179,7 @@ function ProfilePage({ config, session, profile, onProfileChange, onLogout, noti
         <div className="profile-header-copy"><h2>@{profile?.username}</h2><p>{profile?.bio || 'Add a bio to tell your music circle a little about you.'}</p><FavoriteGenreTags genres={profile?.favorite_genres} /><span className="profile-member">Member since {profile?.created_at ? new Date(profile.created_at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : 'recently'}</span></div>
       </section>
       {state === 'ready' && <ProfileConnections username={profile.username} stats={stats} />}
+      {state === 'ready' && <ProfileLibrarySections collections={profileCollections} favorites={favoriteMusic} isOwner />}
       {editing && (
         <form className="profile-edit-form" onSubmit={saveProfile}>
           <div className="edit-form-heading">
@@ -1858,7 +2218,7 @@ function ProfilePage({ config, session, profile, onProfileChange, onLogout, noti
           <button className="button button-primary" type="submit" disabled={saveBusy}>{saveBusy ? 'Saving…' : 'Save profile'}</button>
         </form>
       )}
-      <div className="profile-posts-heading"><h2>Your recommendations</h2><div className="profile-posts-links"><Link to="/saved" className="text-link"><Icon name="bookmark" size={15} />Saved songs</Link><Link to="/create" className="text-link">Share a song <Icon name="arrow" size={15} /></Link></div></div>
+      <div className="profile-posts-heading"><h2>Your recommendations</h2><div className="profile-posts-links"><Link to="/saved" className="text-link"><Icon name="bookmark" size={15} />Music library</Link><Link to="/create" className="text-link">Share a song <Icon name="arrow" size={15} /></Link></div></div>
       {state === 'loading' && <div className="skeleton-card" />}
       {state === 'error' && <div className="inline-error" role="alert">{error}</div>}
       {state === 'empty' && <div className="setup-notice">Connect Supabase to load your recommendations.</div>}
@@ -1878,8 +2238,17 @@ function PublicProfilePage({ username, config, session, profile, notify }) {
   useEffect(() => {
     if (!config?.supabaseConfigured) { setState('preview'); return; }
     let active = true;
-    api(`/api/profiles/${encodeURIComponent(username)}?limit=20&offset=0`, { session })
-      .then((response) => { if (active) { setData(response); setState('ready'); } })
+    Promise.all([
+      api(`/api/profiles/${encodeURIComponent(username)}?limit=20&offset=0`, { session }),
+      api(`/api/profiles/${encodeURIComponent(username)}/collections`, { session }),
+      api(`/api/profiles/${encodeURIComponent(username)}/library?status=favorite&limit=20&offset=0`, { session }),
+    ])
+      .then(([response, collectionData, libraryData]) => {
+        if (active) {
+          setData({ ...response, collections: collectionData.collections, favoriteMusic: libraryData.items });
+          setState('ready');
+        }
+      })
       .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
     return () => { active = false; };
   }, [username, config, session]);
@@ -1920,6 +2289,7 @@ function PublicProfilePage({ username, config, session, profile, notify }) {
       <SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${data.profile.username}`} description={data.profile.bio || 'A music lover sharing songs with the community.'} action={!isOwnProfile && <FollowButton username={data.profile.username} session={session} notify={notify} />} />
       <section className="profile-header-card"><Avatar profile={data.profile} size="large" /><div className="profile-header-copy"><h2>@{data.profile.username}</h2><p>{data.profile.bio}</p><FavoriteGenreTags genres={data.profile.favorite_genres} /></div></section>
       <ProfileConnections username={data.profile.username} stats={data.stats} />
+      <ProfileLibrarySections collections={data.collections} favorites={data.favoriteMusic} isOwner={isOwnProfile} />
       <h2 className="profile-posts-heading">Song recommendations</h2>
       {data.recommendations.length ? data.recommendations.map((post) => <RecommendationCard key={post.id} post={post} onSave={() => toggleSave(post)} />) : <div className="empty-state compact"><h3>No recommendations yet</h3></div>}
       {data.hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more'}</button></div>}

@@ -9,7 +9,7 @@ npm install
 cp .env.example .env
 ```
 
-Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`, then apply the SQL files in `supabase/migrations/` to your Supabase project in filename order using its SQL Editor or migration tooling. If `202612030001_mvp.sql` is already applied, apply any newer migrations, including `202612030006_music_taste.sql`.
+Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`, then apply the SQL files in `supabase/migrations/` to your Supabase project in filename order using its SQL Editor or migration tooling. If `202612030001_mvp.sql` is already applied, apply all newer migrations, including `202612030006_music_taste.sql` and `202612030007_personal_library_collections.sql`.
 
 Start the app:
 
@@ -47,7 +47,7 @@ Apple/iTunes is not configured as an OAuth provider. Song detail pages instead l
 - Search by song title, artist, or album, returning song results only.
 - Publish one song with a personal explanation.
 - A community feed, likes, and comments.
-- Follow listeners, view follower/following counts and lists, browse recommendations in a Following feed, and save recommendations to a personal library.
+- Follow listeners, view follower/following counts and lists, browse recommendations in a Following feed, and organize music in a personal library.
 - Find recommended songs on Apple Music, Spotify, or YouTube Music from song detail pages.
 - Responsive desktop, tablet, and mobile layouts.
 
@@ -58,3 +58,7 @@ User following, username search, and saved recommendations are Should-have featu
 The Home feed includes For You and Latest views. For You uses a rule-based ranking from a user's favorite genres, artists in their liked and saved recommendations, followed listeners, and community engagement, with a small artist-diversity preference. Profile owners can choose up to eight favorite genres; available iTunes genre metadata is stored with new catalog songs and shown on song cards. Genre matching is best-effort where a catalog does not provide genre metadata. To keep the initial ranker bounded, it considers the latest 500 recommendations and up to 100 recent likes and saves.
 
 The Discover page adds genre filtering with Latest, Trending, and Underrated feeds. Trending counts likes and comments from the last seven days; Underrated surfaces recommendations with less engagement in that same period. Surprise me selects a random recommendation, optionally within the selected genre. Ranked and random discovery currently consider the latest 500 recommendations, and feeds load 20 results at a time.
+
+## Personal music library and collections
+
+The Music Library keeps Saved Music, Want to Listen, and My Favorites as separate song statuses. Users can create private or public collections, rename or delete them, add songs from their library, and remove items. Public collections can be shared by link and appear on profiles; favorite songs are also displayed on profiles. Apply `202612030007_personal_library_collections.sql` after the earlier migrations to enable these features. It copies existing saved recommendations into the new Saved Music library.

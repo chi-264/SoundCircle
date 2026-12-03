@@ -346,6 +346,40 @@ img { display: block; max-width: 100%; }
 .profile-posts-heading { margin: 25px 0 13px; }
 .profile-posts-heading h2 { margin: 0; font: 700 16px 'Manrope',sans-serif; }
 .profile-posts-links { display: flex; flex-wrap: wrap; gap: 13px; }
+.profile-library-sections { display: grid; gap: 22px; margin: 22px 0 28px; }
+.profile-library-empty { margin: 0; color: #858792; font-size: 11px; }
+.library-tabs { overflow-x: auto; }
+.library-tabs .search-tab { flex: 0 0 auto; white-space: nowrap; }
+.collection-form { display: grid; gap: 11px; margin: 15px 0 20px; padding: 16px; border: 1px solid rgba(255,255,255,.075); border-radius: 15px; background: rgba(28,30,36,.72); }
+.collection-form h2 { margin: 0 0 2px; font: 700 15px 'Manrope',sans-serif; }
+.collection-form label { display: grid; gap: 6px; color: #c5c5ce; font-size: 10px; font-weight: 600; }
+.collection-form input, .collection-form textarea, .collection-form select, .collection-add-row select, .library-song-actions select { width: 100%; min-height: 39px; padding: 0 10px; color: #ededf2; border: 1px solid #363840; border-radius: 9px; outline: 0; background: #15171b; font-size: 11px; }
+.collection-form textarea { min-height: 65px; padding: 9px 10px; resize: vertical; }
+.collection-form input:focus, .collection-form textarea:focus, .collection-form select:focus, .collection-add-row select:focus, .library-song-actions select:focus { border-color: rgba(167,139,250,.55); }
+.collection-list, .library-song-list { display: grid; gap: 9px; }
+.collection-card { display: flex; min-width: 0; align-items: center; gap: 11px; padding: 12px; color: inherit; border: 1px solid rgba(255,255,255,.07); border-radius: 13px; background: rgba(29,32,38,.85); }
+.collection-card:hover { border-color: rgba(167,139,250,.28); background: rgba(35,36,45,.92); }
+.collection-card-icon { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; color: #c4b5fd; border: 1px solid rgba(167,139,250,.18); border-radius: 11px; background: rgba(139,92,246,.11); }
+.collection-card-copy { display: grid; min-width: 0; flex: 1; gap: 4px; }
+.collection-card-copy strong { overflow: hidden; color: #eeeaf5; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.collection-card-copy small { overflow: hidden; color: #92939d; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.collection-visibility { padding: 4px 8px; color: #a4a4ae; border: 1px solid rgba(255,255,255,.09); border-radius: 999px; font-size: 8px; text-transform: capitalize; }
+.collection-visibility.public { color: #a9f3d0; border-color: rgba(100,212,170,.2); background: rgba(100,212,170,.06); }
+.collection-owner-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: -10px 0 16px; color: #92939d; font-size: 10px; }
+.collection-add-row { display: grid; grid-template-columns: minmax(0,1fr) 220px auto auto; align-items: center; gap: 9px; margin: 0 0 15px; padding: 11px; border: 1px solid rgba(255,255,255,.07); border-radius: 12px; background: rgba(28,30,36,.65); }
+.collection-add-row label { color: #b6b5bf; font-size: 10px; font-weight: 600; }
+.library-song-card { display: grid; min-width: 0; grid-template-columns: 68px minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 11px; border: 1px solid rgba(255,255,255,.07); border-radius: 14px; background: rgba(29,32,38,.85); }
+.library-song-artwork { width: 68px; height: 68px; border-radius: 10px; object-fit: cover; }
+.library-song-info { display: grid; min-width: 0; gap: 4px; }
+.library-song-info strong { overflow: hidden; color: #eeeaf5; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.library-song-info > span { overflow: hidden; color: #a2a3ad; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.library-song-info small { color: #777984; font-size: 9px; }
+.library-song-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 3px; }
+.library-song-links a { color: #bdaaf0; font-size: 9px; }
+.library-song-links a:hover { color: #e3d8ff; }
+.library-song-actions { display: grid; min-width: 126px; gap: 7px; justify-items: end; }
+.library-song-actions:empty { display: none; }
+.library-song-actions select { min-height: 32px; font-size: 9px; }
 .followed-list { display: grid; gap: 9px; }
 .followed-person { display: flex; min-width: 0; align-items: center; gap: 12px; padding: 12px; border: 1px solid rgba(255,255,255,.07); border-radius: 13px; background: rgba(29,32,38,.85); }
 .followed-person:hover { border-color: rgba(167,139,250,.28); background: rgba(35,36,45,.92); }
@@ -500,6 +534,18 @@ img { display: block; max-width: 100%; }
   .discover-controls .search-tabs { justify-content: space-between; }
   .discover-controls .search-tab { flex: 1; padding-right: 7px; padding-left: 7px; }
   .discover-surprise-button { min-height: 34px; gap: 5px; padding: 0 9px; font-size: 9px; }
+  .library-tabs { gap: 2px; }
+  .library-tabs .search-tab { min-height: 33px; padding-right: 9px; padding-left: 9px; font-size: 9px; }
+  .library-song-card { grid-template-columns: 54px minmax(0,1fr); align-items: start; gap: 9px; padding: 9px; }
+  .library-song-artwork { width: 54px; height: 54px; }
+  .library-song-info strong { font-size: 10px; }
+  .library-song-info > span { font-size: 9px; }
+  .library-song-actions { grid-column: 2; display: flex; min-width: 0; flex-wrap: wrap; align-items: center; justify-items: start; gap: 6px; }
+  .library-song-actions label { flex: 1; min-width: 130px; }
+  .library-song-actions .button { min-height: 30px; padding: 0 8px; font-size: 9px; }
+  .collection-add-row { grid-template-columns: 1fr auto; }
+  .collection-add-row label { grid-column: 1 / -1; }
+  .collection-add-row select { min-width: 0; }
   .feed-intro { min-height: 0; align-items: flex-start; margin: 4px 0 22px; padding-bottom: 19px; }
   .feed-intro h1 { margin-top: 9px; font-size: 34px; letter-spacing: -1.5px; }
   .feed-intro p { max-width: 280px; font-size: 11px; line-height: 1.5; }

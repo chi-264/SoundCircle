@@ -9,6 +9,8 @@ import { MAX_FAVORITE_GENRES, MUSIC_GENRES } from './music-genres.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const musicBrainzUserAgent = 'SoundCircle/0.1.0 (https://github.com/chi-264/SoundCircle)';
+const libraryStatuses = new Set(['saved', 'want_to_listen', 'favorite']);
+const collectionVisibilities = new Set(['private', 'public']);
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -113,6 +115,19 @@ function mapRecommendation(row, currentUserId) {
     liked: Boolean(currentUserId && likes.some((like) => like.user_id === currentUserId)),
     saved: Boolean(row.saved),
   };
+}
+
+function libraryStatus(value, { required = false } = {}) {
+  if (value === undefined && !required) return '';
+  if (typeof value !== 'string' || !libraryStatuses.has(value)) {
+    throw new HttpError(400, 'Choose a supported music library status.');
+  }
+  return value;
+}
+
+function mapLibraryEntry(row) {
+  const { songs, ...entry } = row;
+  return { ...entry, song: songs };
 }
 
 function genreTokens(genre) {
@@ -352,26 +367,34 @@ export async function createApp({
     return profile;
   }
 
-  async function savedRecommendationIdsFor(userId, token, recommendationIds) {
-    if (!userId || !recommendationIds.length) return new Set();
+  async function songIdForRecommendation(id, token) {
+    const query = new URLSearchParams({ select: 'song_id', id: `eq.${id}`, limit: '1' });
+    const rows = await supabaseRequest(`/rest/v1/recommendations?${query}`, { token });
+    if (!rows?.[0]) throw new HttpError(404, 'Recommendation not found.');
+    return rows[0].song_id;
+  }
+
+  async function savedSongIdsFor(userId, token, songIds) {
+    if (!userId || !songIds.length) return new Set();
     const saved = new Set();
-    for (const batch of chunkArray(recommendationIds, 100)) {
+    for (const batch of chunkArray(songIds, 100)) {
       const query = new URLSearchParams({
-        select: 'recommendation_id',
+        select: 'song_id',
         user_id: `eq.${userId}`,
-        recommendation_id: `in.(${batch.join(',')})`,
+        song_id: `in.(${batch.join(',')})`,
+        status: 'eq.saved',
         limit: String(batch.length),
       });
-      const rows = await supabaseRequest(`/rest/v1/saved_recommendations?${query}`, { token });
-      for (const row of rows || []) saved.add(row.recommendation_id);
+      const rows = await supabaseRequest(`/rest/v1/saved_music?${query}`, { token });
+      for (const row of rows || []) saved.add(row.song_id);
     }
     return saved;
   }
 
   async function hydrateRecommendations(rows, currentUserId, token) {
     const list = rows || [];
-    const savedIds = await savedRecommendationIdsFor(currentUserId, token, list.map((row) => row.id));
-    return list.map((row) => mapRecommendation({ ...row, saved: savedIds.has(row.id) }, currentUserId));
+    const savedSongIds = await savedSongIdsFor(currentUserId, token, list.map((row) => row.songs?.id).filter(Boolean));
+    return list.map((row) => mapRecommendation({ ...row, saved: savedSongIds.has(row.songs?.id) }, currentUserId));
   }
 
   async function catalogJson(url, provider, headers = {}, timeoutMs = 6000) {
@@ -734,18 +757,19 @@ export async function createApp({
       const { limit, offset } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 50 });
       const { token, user } = await authenticatedUser(req);
       const currentProfile = await profileFor(user, token);
-      const userQuery = (table, select, limit) => {
+      const userQuery = (table, select, limit, filters = {}) => {
         const query = new URLSearchParams({
           select,
           user_id: `eq.${user.id}`,
           order: 'created_at.desc',
           limit: String(limit),
+          ...filters,
         });
         return supabaseRequest(`/rest/v1/${table}?${query}`, { token });
       };
       const [likedRows, savedRows, followingRows] = await Promise.all([
         userQuery('likes', 'recommendation_id', 100),
-        userQuery('saved_recommendations', 'recommendation_id', 100),
+        userQuery('saved_music', 'song_id', 100, { status: 'eq.saved' }),
         (async () => {
           const query = new URLSearchParams({
             select: 'following_id',
@@ -756,20 +780,24 @@ export async function createApp({
         })(),
       ]);
       const likedIds = (likedRows || []).map((row) => row.recommendation_id);
-      const savedIds = (savedRows || []).map((row) => row.recommendation_id);
-      const affinityIds = [...new Set([...likedIds, ...savedIds])];
-      const affinityRows = [];
-      for (const batch of chunkArray(affinityIds, 100)) {
-        const query = new URLSearchParams({
-          select: 'id,songs(artist)',
-          id: `in.(${batch.join(',')})`,
-          limit: String(batch.length),
-        });
-        affinityRows.push(...(await supabaseRequest(`/rest/v1/recommendations?${query}`, { token }) || []));
-      }
-      const recommendationsById = new Map(affinityRows.map((row) => [row.id, row.songs?.artist || '']));
-      const likedArtists = likedIds.map((id) => recommendationsById.get(id)).filter(Boolean);
-      const savedArtists = savedIds.map((id) => recommendationsById.get(id)).filter(Boolean);
+      const savedSongIds = (savedRows || []).map((row) => row.song_id);
+      const fetchAffinityRows = async (table, select, ids) => {
+        const batches = await Promise.all(chunkArray(ids, 100).map((batch) => {
+          const query = new URLSearchParams({
+            select,
+            id: `in.(${batch.join(',')})`,
+            limit: String(batch.length),
+          });
+          return supabaseRequest(`/rest/v1/${table}?${query}`, { token });
+        }));
+        return batches.flatMap((rows) => rows || []);
+      };
+      const [likedArtistRows, savedArtistRows] = await Promise.all([
+        fetchAffinityRows('recommendations', 'songs(artist)', likedIds),
+        fetchAffinityRows('songs', 'artist', savedSongIds),
+      ]);
+      const likedArtists = likedArtistRows.map((row) => row.songs?.artist).filter(Boolean);
+      const savedArtists = savedArtistRows.map((row) => row.artist).filter(Boolean);
       const candidateQuery = new URLSearchParams({
         select: recommendationSelect(),
         order: 'created_at.desc',
@@ -937,16 +965,126 @@ export async function createApp({
     }
   });
 
+  app.get('/api/library', async (req, res, next) => {
+    try {
+      const { token, user } = await authenticatedUser(req);
+      const { limit, offset } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 50 });
+      const status = req.query.status === undefined ? '' : libraryStatus(req.query.status, { required: true });
+      let songId = '';
+      if (req.query.recommendationId !== undefined) {
+        const recommendationId = String(req.query.recommendationId);
+        validateUuid(recommendationId);
+        songId = await songIdForRecommendation(recommendationId, token);
+      }
+      const query = new URLSearchParams({
+        select: 'id,song_id,status,created_at,songs(id,title,artist,album,release_date,artwork_url,genre)',
+        user_id: `eq.${user.id}`,
+        order: 'created_at.desc',
+        limit: String(limit + 1),
+        offset: String(offset),
+      });
+      if (status) query.set('status', `eq.${status}`);
+      if (songId) query.set('song_id', `eq.${songId}`);
+      const rows = await supabaseRequest(`/rest/v1/saved_music?${query}`, { token });
+      const list = rows || [];
+      const pageRows = list.slice(0, limit);
+      res.json({
+        items: pageRows.map(mapLibraryEntry),
+        hasMore: list.length > limit,
+        nextOffset: offset + pageRows.length,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/library', async (req, res, next) => {
+    try {
+      const { token, user } = await authenticatedUser(req);
+      const status = libraryStatus(req.body?.status, { required: true });
+      const recommendationId = req.body?.recommendationId ? String(req.body.recommendationId) : '';
+      const songId = req.body?.songId ? String(req.body.songId) : '';
+      if (Boolean(recommendationId) === Boolean(songId)) {
+        throw new HttpError(400, 'Provide exactly one recommendationId or songId.');
+      }
+      let resolvedSongId = songId;
+      if (recommendationId) {
+        validateUuid(recommendationId);
+        resolvedSongId = await songIdForRecommendation(recommendationId, token);
+      } else {
+        validateUuid(songId);
+        const songQuery = new URLSearchParams({ select: 'id', id: `eq.${songId}`, limit: '1' });
+        const songs = await supabaseRequest(`/rest/v1/songs?${songQuery}`, { token });
+        if (!songs?.[0]) throw new HttpError(404, 'Song not found.');
+      }
+      const query = new URLSearchParams({ on_conflict: 'user_id,song_id,status' });
+      let rows = await supabaseRequest(`/rest/v1/saved_music?${query}`, {
+        method: 'POST',
+        token,
+        prefer: 'resolution=ignore-duplicates,return=representation',
+        body: { user_id: user.id, song_id: resolvedSongId, status },
+      });
+      if (!rows?.[0]) {
+        const lookup = new URLSearchParams({
+          select: 'id,song_id,status,created_at,songs(id,title,artist,album,release_date,artwork_url,genre)',
+          user_id: `eq.${user.id}`,
+          song_id: `eq.${resolvedSongId}`,
+          status: `eq.${status}`,
+          limit: '1',
+        });
+        rows = await supabaseRequest(`/rest/v1/saved_music?${lookup}`, { token });
+      }
+      if (!rows?.[0]) throw new HttpError(500, 'Could not add this song to your library.');
+      let entry;
+      if (rows[0].songs) {
+        entry = mapLibraryEntry(rows[0]);
+      } else {
+        const songQuery = new URLSearchParams({
+          select: 'id,title,artist,album,release_date,artwork_url,genre',
+          id: `eq.${resolvedSongId}`,
+          limit: '1',
+        });
+        const songs = await supabaseRequest(`/rest/v1/songs?${songQuery}`, { token });
+        if (!songs?.[0]) throw new HttpError(404, 'Song not found.');
+        entry = { ...rows[0], song: songs[0] };
+      }
+      res.status(201).json({ item: entry });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.delete('/api/library/:id', async (req, res, next) => {
+    try {
+      const { token, user } = await authenticatedUser(req);
+      validateUuid(req.params.id);
+      const query = new URLSearchParams({
+        id: `eq.${req.params.id}`,
+        user_id: `eq.${user.id}`,
+      });
+      const rows = await supabaseRequest(`/rest/v1/saved_music?${query}`, {
+        method: 'DELETE',
+        token,
+        prefer: 'return=representation',
+      });
+      if (!rows?.length) throw new HttpError(404, 'Library entry not found.');
+      res.status(204).end();
+    } catch (error) {
+      next(error);
+    }
+  });
+
   app.post('/api/recommendations/:id/save', async (req, res, next) => {
     try {
       const { token, user } = await authenticatedUser(req);
       validateUuid(req.params.id);
-      const query = new URLSearchParams({ on_conflict: 'user_id,recommendation_id' });
-      await supabaseRequest(`/rest/v1/saved_recommendations?${query}`, {
+      const songId = await songIdForRecommendation(req.params.id, token);
+      const query = new URLSearchParams({ on_conflict: 'user_id,song_id,status' });
+      await supabaseRequest(`/rest/v1/saved_music?${query}`, {
         method: 'POST',
         token,
         prefer: 'resolution=ignore-duplicates,return=minimal',
-        body: { user_id: user.id, recommendation_id: req.params.id },
+        body: { user_id: user.id, song_id: songId, status: 'saved' },
       });
       res.status(204).end();
     } catch (error) {
@@ -958,11 +1096,13 @@ export async function createApp({
     try {
       const { token, user } = await authenticatedUser(req);
       validateUuid(req.params.id);
+      const songId = await songIdForRecommendation(req.params.id, token);
       const query = new URLSearchParams({
         user_id: `eq.${user.id}`,
-        recommendation_id: `eq.${req.params.id}`,
+        song_id: `eq.${songId}`,
+        status: 'eq.saved',
       });
-      await supabaseRequest(`/rest/v1/saved_recommendations?${query}`, { method: 'DELETE', token });
+      await supabaseRequest(`/rest/v1/saved_music?${query}`, { method: 'DELETE', token });
       res.status(204).end();
     } catch (error) {
       next(error);
@@ -976,35 +1116,280 @@ export async function createApp({
       const savedRows = [];
       for (let offset = 0; ; offset += pageSize) {
         const savedQuery = new URLSearchParams({
-          select: 'recommendation_id,created_at',
+          select: 'song_id,created_at',
           user_id: `eq.${user.id}`,
+          status: 'eq.saved',
           order: 'created_at.desc',
           limit: String(pageSize),
           offset: String(offset),
         });
-        const page = await supabaseRequest(`/rest/v1/saved_recommendations?${savedQuery}`, { token });
+        const page = await supabaseRequest(`/rest/v1/saved_music?${savedQuery}`, { token });
         savedRows.push(...(page || []));
         if (!page || page.length < pageSize) break;
       }
       if (!savedRows?.length) return res.json({ recommendations: [] });
-      const rowsById = new Map();
+      const rowsBySongId = new Map();
       for (const batch of chunkArray(savedRows, 100)) {
-        const recommendationIds = batch.map((row) => row.recommendation_id);
+        const songIds = batch.map((row) => row.song_id);
         const recommendationsQuery = new URLSearchParams({
           select: recommendationSelect(),
-          id: `in.(${recommendationIds.join(',')})`,
-          limit: String(recommendationIds.length),
+          song_id: `in.(${songIds.join(',')})`,
+          order: 'created_at.desc',
+          limit: '1000',
         });
         const rows = await supabaseRequest(`/rest/v1/recommendations?${recommendationsQuery}`, { token });
-        for (const row of rows || []) rowsById.set(row.id, row);
+        for (const row of rows || []) {
+          if (!rowsBySongId.has(row.song_id)) rowsBySongId.set(row.song_id, row);
+        }
       }
       const recommendations = savedRows
         .map((saved) => {
-          const row = rowsById.get(saved.recommendation_id);
+          const row = rowsBySongId.get(saved.song_id);
           return row ? { ...mapRecommendation({ ...row, saved: true }, user.id), savedAt: saved.created_at } : null;
         })
         .filter(Boolean);
       res.json({ recommendations });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/collections', async (req, res, next) => {
+    try {
+      const { token, user } = await authenticatedUser(req);
+      const query = new URLSearchParams({
+        select: 'id,name,description,visibility,created_at,updated_at',
+        user_id: `eq.${user.id}`,
+        order: 'created_at.desc',
+        limit: '1000',
+      });
+      const collections = await supabaseRequest(`/rest/v1/collections?${query}`, { token });
+      res.json({ collections: collections || [] });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/collections', async (req, res, next) => {
+    try {
+      const { token, user } = await authenticatedUser(req);
+      const { name, description = '', visibility = 'private' } = req.body || {};
+      if (typeof name !== 'string' || name.trim().length < 1 || name.trim().length > 60) {
+        throw new HttpError(400, 'Collection name must be 1–60 characters.');
+      }
+      if (typeof description !== 'string' || description.trim().length > 300) {
+        throw new HttpError(400, 'Collection description must be 300 characters or fewer.');
+      }
+      if (typeof visibility !== 'string' || !collectionVisibilities.has(visibility)) {
+        throw new HttpError(400, 'Collection visibility must be public or private.');
+      }
+      const rows = await supabaseRequest('/rest/v1/collections', {
+        method: 'POST',
+        token,
+        prefer: 'return=representation',
+        body: {
+          user_id: user.id,
+          name: name.trim(),
+          description: description.trim(),
+          visibility,
+        },
+      });
+      if (!rows?.[0]) throw new HttpError(500, 'Could not create the collection.');
+      res.status(201).json({ collection: rows[0] });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/collections/:id', async (req, res, next) => {
+    try {
+      validateUuid(req.params.id);
+      const { token } = await optionalAuthenticatedUser(req);
+      const { limit, offset } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 100 });
+      const collectionQuery = new URLSearchParams({
+        select: 'id,user_id,name,description,visibility,created_at,updated_at,profiles!collections_user_id_fkey(username,avatar_url)',
+        id: `eq.${req.params.id}`,
+        limit: '1',
+      });
+      const collections = await supabaseRequest(`/rest/v1/collections?${collectionQuery}`, { token });
+      if (!collections?.[0]) throw new HttpError(404, 'Collection not found.');
+      const itemsQuery = new URLSearchParams({
+        select: 'id,song_id,added_at,songs(id,title,artist,album,release_date,artwork_url,genre)',
+        collection_id: `eq.${req.params.id}`,
+        order: 'added_at.desc',
+        limit: String(limit + 1),
+        offset: String(offset),
+      });
+      const items = await supabaseRequest(`/rest/v1/collection_items?${itemsQuery}`, { token });
+      const list = items || [];
+      const pageItems = list.slice(0, limit).map(({ songs, ...item }) => ({ ...item, song: songs }));
+      res.json({
+        collection: collections[0],
+        items: pageItems,
+        hasMore: list.length > limit,
+        nextOffset: offset + pageItems.length,
+      });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.put('/api/collections/:id', async (req, res, next) => {
+    try {
+      const { token, user } = await authenticatedUser(req);
+      validateUuid(req.params.id);
+      const body = req.body || {};
+      const updates = {};
+      if (Object.hasOwn(body, 'name')) {
+        if (typeof body.name !== 'string' || body.name.trim().length < 1 || body.name.trim().length > 60) {
+          throw new HttpError(400, 'Collection name must be 1–60 characters.');
+        }
+        updates.name = body.name.trim();
+      }
+      if (Object.hasOwn(body, 'description')) {
+        if (typeof body.description !== 'string' || body.description.trim().length > 300) {
+          throw new HttpError(400, 'Collection description must be 300 characters or fewer.');
+        }
+        updates.description = body.description.trim();
+      }
+      if (Object.hasOwn(body, 'visibility')) {
+        if (typeof body.visibility !== 'string' || !collectionVisibilities.has(body.visibility)) {
+          throw new HttpError(400, 'Collection visibility must be public or private.');
+        }
+        updates.visibility = body.visibility;
+      }
+      if (!Object.keys(updates).length) throw new HttpError(400, 'Provide a collection field to update.');
+      const query = new URLSearchParams({ id: `eq.${req.params.id}`, user_id: `eq.${user.id}` });
+      const rows = await supabaseRequest(`/rest/v1/collections?${query}`, {
+        method: 'PATCH',
+        token,
+        prefer: 'return=representation',
+        body: updates,
+      });
+      if (!rows?.[0]) throw new HttpError(404, 'Collection not found.');
+      res.json({ collection: rows[0] });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.delete('/api/collections/:id', async (req, res, next) => {
+    try {
+      const { token, user } = await authenticatedUser(req);
+      validateUuid(req.params.id);
+      const query = new URLSearchParams({ id: `eq.${req.params.id}`, user_id: `eq.${user.id}` });
+      const rows = await supabaseRequest(`/rest/v1/collections?${query}`, {
+        method: 'DELETE',
+        token,
+        prefer: 'return=representation',
+      });
+      if (!rows?.length) throw new HttpError(404, 'Collection not found.');
+      res.status(204).end();
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post('/api/collections/:id/items', async (req, res, next) => {
+    try {
+      const { token, user } = await authenticatedUser(req);
+      validateUuid(req.params.id);
+      const songId = String(req.body?.songId || '');
+      validateUuid(songId);
+      const collectionQuery = new URLSearchParams({
+        select: 'id',
+        id: `eq.${req.params.id}`,
+        user_id: `eq.${user.id}`,
+        limit: '1',
+      });
+      const collections = await supabaseRequest(`/rest/v1/collections?${collectionQuery}`, { token });
+      if (!collections?.[0]) throw new HttpError(404, 'Collection not found.');
+      const songQuery = new URLSearchParams({ select: 'id', id: `eq.${songId}`, limit: '1' });
+      const songs = await supabaseRequest(`/rest/v1/songs?${songQuery}`, { token });
+      if (!songs?.[0]) throw new HttpError(404, 'Song not found.');
+      const conflict = new URLSearchParams({ on_conflict: 'collection_id,song_id' });
+      const rows = await supabaseRequest(`/rest/v1/collection_items?${conflict}`, {
+        method: 'POST',
+        token,
+        prefer: 'resolution=ignore-duplicates,return=representation',
+        body: { collection_id: req.params.id, song_id: songId },
+      });
+      if (!rows?.length) {
+        res.status(204).end();
+        return;
+      }
+      res.status(201).json({ item: rows[0] });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.delete('/api/collections/:id/items/:itemId', async (req, res, next) => {
+    try {
+      const { token } = await authenticatedUser(req);
+      validateUuid(req.params.id);
+      validateUuid(req.params.itemId);
+      const query = new URLSearchParams({
+        id: `eq.${req.params.itemId}`,
+        collection_id: `eq.${req.params.id}`,
+      });
+      const rows = await supabaseRequest(`/rest/v1/collection_items?${query}`, {
+        method: 'DELETE',
+        token,
+        prefer: 'return=representation',
+      });
+      if (!rows?.length) throw new HttpError(404, 'Collection item not found.');
+      res.status(204).end();
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/profiles/:username/collections', async (req, res, next) => {
+    try {
+      const username = String(req.params.username || '');
+      if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) throw new HttpError(400, 'Invalid username.');
+      const { token, user } = await optionalAuthenticatedUser(req);
+      const profile = await findProfileByUsername(username);
+      const query = new URLSearchParams({
+        select: 'id,name,description,visibility,created_at,updated_at',
+        user_id: `eq.${profile.id}`,
+        visibility: 'eq.public',
+        order: 'created_at.desc',
+        limit: '100',
+      });
+      const collections = await supabaseRequest(`/rest/v1/collections?${query}`, { token });
+      res.json({ collections: collections || [] });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get('/api/profiles/:username/library', async (req, res, next) => {
+    try {
+      const username = String(req.params.username || '');
+      if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) throw new HttpError(400, 'Invalid username.');
+      const status = libraryStatus(req.query.status, { required: true });
+      if (status !== 'favorite') throw new HttpError(403, 'Only favorite music is publicly available.');
+      const { limit, offset } = parsePagination(req.query, { defaultLimit: 20, maxLimit: 50 });
+      const { token } = await optionalAuthenticatedUser(req);
+      const profile = await findProfileByUsername(username);
+      const query = new URLSearchParams({
+        select: 'id,song_id,status,created_at,songs(id,title,artist,album,release_date,artwork_url,genre)',
+        user_id: `eq.${profile.id}`,
+        status: 'eq.favorite',
+        order: 'created_at.desc',
+        limit: String(limit + 1),
+        offset: String(offset),
+      });
+      const rows = await supabaseRequest(`/rest/v1/saved_music?${query}`, { token });
+      const list = rows || [];
+      const pageItems = list.slice(0, limit);
+      res.json({
+        items: pageItems.map(mapLibraryEntry),
+        hasMore: list.length > limit,
+        nextOffset: offset + pageItems.length,
+      });
     } catch (error) {
       next(error);
     }
