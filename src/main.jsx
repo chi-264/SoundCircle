@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './styles.css';
 
 const SESSION_KEY = 'soundcircle.session';
+const SUPABASE_AUTH_STORAGE_KEY = 'soundcircle.supabase.auth';
 
 const previewPosts = [
   {
@@ -139,6 +140,33 @@ function Icon({ name, size = 20 }) {
   );
 }
 
+function OAuthLogo({ provider }) {
+  if (provider === 'google') {
+    return (
+      <svg className="oauth-logo" aria-hidden="true" viewBox="0 0 24 24">
+        <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.01h3.88c2.27-2.09 3.54-5.17 3.54-8.88Z" />
+        <path fill="#34A853" d="M12 24c3.24 0 5.96-1.08 7.95-2.93l-3.88-3.01c-1.08.72-2.46 1.15-4.07 1.15-3.13 0-5.79-2.11-6.74-4.95H1.25v3.1A12 12 0 0 0 12 24Z" />
+        <path fill="#FBBC05" d="M5.26 14.26a7.21 7.21 0 0 1 0-4.52v-3.1H1.25a12 12 0 0 0 0 10.72l4.01-3.1Z" />
+        <path fill="#EA4335" d="M12 4.77c1.77 0 3.35.61 4.6 1.8l3.45-3.45C17.95 1.13 15.23 0 12 0A12 12 0 0 0 1.25 6.64l4.01 3.1C6.21 6.88 8.87 4.77 12 4.77Z" />
+      </svg>
+    );
+  }
+  if (provider === 'facebook') {
+    return (
+      <svg className="oauth-logo" aria-hidden="true" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="12" fill="#1877F2" />
+        <path fill="#fff" d="M13.55 21v-8.2h2.76l.41-3.2h-3.17V7.56c0-.93.26-1.57 1.59-1.57h1.7V3.13c-.3-.04-1.34-.13-2.55-.13-2.52 0-4.25 1.49-4.25 4.23V9.6H7.2v3.2h2.84V21h3.51Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="oauth-logo" aria-hidden="true" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="12" fill="#1DB954" />
+      <path d="M5 8.8c4.7-1.4 10.3-.9 14.3 1.6M6.1 12.1c4-1.1 8.4-.7 11.6 1.2m-10.4 2.2c3.2-.8 6.4-.5 8.9.9" fill="none" stroke="#111" strokeLinecap="round" strokeWidth="1.7" />
+    </svg>
+  );
+}
+
 function Avatar({ profile, size = 'normal' }) {
   const [failed, setFailed] = useState(false);
   const username = profile?.username || 'listener';
@@ -176,6 +204,7 @@ function App() {
   const [session, setSession] = useState(readSession);
   const [profile, setProfile] = useState(null);
   const [globalNotice, setGlobalNotice] = useState('');
+  const [supabaseClient, setSupabaseClient] = useState(null);
 
   useEffect(() => {
     const updateRoute = () => setRoute(`${window.location.pathname}${window.location.search}`);
@@ -212,6 +241,21 @@ function App() {
     notify.timeout = window.setTimeout(() => setGlobalNotice(''), 4500);
   }, []);
 
+  useEffect(() => {
+    if (!config?.supabaseUrl || !config?.supabaseAnonKey) return undefined;
+    let active = true;
+    import('@supabase/supabase-js')
+      .then(({ createClient }) => {
+        if (active) {
+          setSupabaseClient(createClient(config.supabaseUrl, config.supabaseAnonKey, {
+            auth: { storageKey: SUPABASE_AUTH_STORAGE_KEY },
+          }));
+        }
+      })
+      .catch((error) => { if (active) notify(`Could not load social sign-in: ${error.message}`); });
+    return () => { active = false; };
+  }, [config?.supabaseUrl, config?.supabaseAnonKey, notify]);
+
   const signedIn = useCallback((nextSession, nextProfile) => {
     if (nextSession?.access_token) localStorage.setItem(SESSION_KEY, JSON.stringify(nextSession));
     setSession(nextSession?.access_token ? nextSession : null);
@@ -219,9 +263,60 @@ function App() {
     setGlobalNotice('');
   }, []);
 
+  useEffect(() => {
+    if (!supabaseClient) return undefined;
+    const { data: { subscription } } = supabaseClient.auth.onAuthStateChange((event, nextSession) => {
+      if (event === 'SIGNED_OUT') {
+        localStorage.removeItem(SESSION_KEY);
+        setSession(null);
+        setProfile(null);
+      } else if (nextSession?.access_token) {
+        localStorage.setItem(SESSION_KEY, JSON.stringify(nextSession));
+        setSession(nextSession);
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, [supabaseClient]);
+
+  useEffect(() => {
+    if (route.split('?')[0] !== '/auth/callback' || !config) return;
+    if (!supabaseClient) {
+      notify('Social sign-in is unavailable because Supabase is not configured.');
+      navigate('/login');
+      return;
+    }
+
+    let active = true;
+    supabaseClient.auth.getSession()
+      .then(async ({ data, error }) => {
+        if (error) throw error;
+        if (!data.session?.access_token) throw new Error('The identity provider did not return a signed-in session.');
+        const current = await api('/api/auth/me', { session: data.session });
+        if (!active) return;
+        signedIn(data.session, current.profile);
+        navigate('/home');
+      })
+      .catch((error) => {
+        if (!active) return;
+        notify(error.message);
+        navigate('/login');
+      });
+
+    return () => { active = false; };
+  }, [route, config, supabaseClient, signedIn, notify]);
+
   const signedOut = useCallback(async () => {
     try {
-      if (session?.access_token) await api('/api/auth/logout', { method: 'POST', session });
+      const { data: { session: providerSession }, error: sessionError } = supabaseClient
+        ? await supabaseClient.auth.getSession()
+        : { data: { session: null }, error: null };
+      if (sessionError) throw sessionError;
+      if (providerSession?.access_token && providerSession.access_token === session?.access_token) {
+        const { error } = await supabaseClient.auth.signOut();
+        if (error) throw error;
+      } else if (session?.access_token) {
+        await api('/api/auth/logout', { method: 'POST', session });
+      }
     } catch (error) {
       notify(error.message);
     } finally {
@@ -230,15 +325,17 @@ function App() {
       setProfile(null);
       navigate('/home');
     }
-  }, [session, notify]);
+  }, [session, supabaseClient, notify]);
 
   const [pathname, search] = route.split('?');
   const params = new URLSearchParams(search || '');
-  const pageProps = { config, session, profile, notify, onSignedIn: signedIn, onProfileChange: setProfile };
+  const pageProps = { config, session, profile, notify, onSignedIn: signedIn, onProfileChange: setProfile, supabaseClient };
   let page;
 
   if (pathname === '/login' || pathname === '/signup') {
     page = <AuthPage mode={pathname.slice(1)} {...pageProps} />;
+  } else if (pathname === '/auth/callback') {
+    page = <main className="auth-page oauth-callback"><p role="status">Completing sign in…</p></main>;
   } else if (pathname === '/') {
     page = <LandingPage config={config} />;
   } else if (pathname === '/search' || pathname === '/people') {
@@ -259,7 +356,7 @@ function App() {
     page = <CommunityPage {...pageProps} />;
   }
 
-  const standalone = pathname === '/' || pathname === '/login' || pathname === '/signup';
+  const standalone = pathname === '/' || pathname === '/login' || pathname === '/signup' || pathname === '/auth/callback';
   return (
     <>
       {standalone ? page : (
@@ -402,22 +499,6 @@ function CommunityPage({ config, session, notify }) {
     return () => { active = false; };
   }, [config, session]);
 
-  async function toggleLike(post) {
-    if (!session) {
-      notify('Sign in to like a recommendation.');
-      navigate('/login');
-      return;
-    }
-    const liked = !post.liked;
-    setPosts((current) => current.map((item) => item.id === post.id ? { ...item, liked, likesCount: item.likesCount + (liked ? 1 : -1) } : item));
-    try {
-      await api(`/api/recommendations/${post.id}/like`, { method: liked ? 'POST' : 'DELETE', session });
-    } catch (requestError) {
-      setPosts((current) => current.map((item) => item.id === post.id ? { ...item, liked: !liked, likesCount: item.likesCount + (liked ? -1 : 1) } : item));
-      notify(requestError.message);
-    }
-  }
-
   async function toggleSave(post) {
     if (!session) {
       notify('Sign in to save a recommendation.');
@@ -454,13 +535,23 @@ function CommunityPage({ config, session, notify }) {
       {state === 'loading' && <div className="loading-stack" aria-label="Loading recommendations"><div className="skeleton-card" /><div className="skeleton-card" /></div>}
       {state === 'error' && <div className="inline-error" role="alert"><strong>Couldn’t load the community feed.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>}
       {(state === 'preview' || state === 'ready') && posts.length === 0 && <div className="empty-state"><div className="empty-icon"><Icon name="music" size={28} /></div><h3>Your community starts here.</h3><p>Be the first to share a song and tell everyone why it matters to you.</p><Link to="/create" className="button button-primary">Recommend a song</Link></div>}
-      {(state === 'preview' || state === 'ready') && posts.map((post) => <RecommendationCard key={post.id} post={post} onLike={() => toggleLike(post)} onSave={() => toggleSave(post)} />)}
+      {(state === 'preview' || state === 'ready') && posts.map((post) => <RecommendationCard key={post.id} post={post} onSave={() => toggleSave(post)} />)}
       {state === 'preview' && <p className="preview-caption">Sample recommendations · Preview content</p>}
     </>
   );
 }
 
-function RecommendationCard({ post, onLike, onSave, readOnly = false }) {
+function songListeningLinks(song) {
+  const query = [song.title, song.artist].filter(Boolean).join(' ').trim();
+  if (!query) return [];
+  return [
+    { label: 'Search Apple Music', href: `https://music.apple.com/search?${new URLSearchParams({ term: query })}` },
+    { label: 'Search Spotify', href: `https://open.spotify.com/search/${encodeURIComponent(query)}` },
+    { label: 'Search YouTube Music', href: `https://music.youtube.com/search?${new URLSearchParams({ q: query })}` },
+  ];
+}
+
+function RecommendationCard({ post, onSave }) {
   const [saving, setSaving] = useState(false);
   const song = post.song || {};
   const author = post.author || {};
@@ -499,15 +590,9 @@ function RecommendationCard({ post, onLike, onSave, readOnly = false }) {
         </div>
       </Link>
       <div className="recommendation-actions">
-        {readOnly
-          ? <span className="action-button"><Icon name="heart" size={18} /><span>{post.likesCount ?? 0}</span></span>
-          : <button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={onLike} disabled={post.preview} aria-label={`${post.liked ? 'Unlike' : 'Like'} ${song.title || 'song recommendation'}`} aria-pressed={Boolean(post.liked)}>
-            <Icon name="heart" size={18} /><span>{post.likesCount ?? 0}</span>
-          </button>}
         {onSave && <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={saveRecommendation} disabled={saving || post.preview} aria-label={`${post.saved ? 'Remove' : 'Save'} ${song.title || 'song recommendation'} ${post.saved ? 'from' : 'to'} saved songs`} aria-pressed={Boolean(post.saved)}>
           <Icon name="bookmark" size={18} /><span>{saving ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save'}</span>
         </button>}
-        <Link to={`/song/${post.id}#comments`} className="action-button"><Icon name="message" size={18} /><span>{post.commentsCount ?? 0}</span></Link>
         <span className="action-spacer" />
         <Link to={`/song/${post.id}`} className="view-details">Read the story <Icon name="arrow" size={16} /></Link>
       </div>
@@ -515,13 +600,14 @@ function RecommendationCard({ post, onLike, onSave, readOnly = false }) {
   );
 }
 
-function AuthPage({ mode, config, onSignedIn }) {
+function AuthPage({ mode, config, onSignedIn, supabaseClient }) {
   const isSignup = mode === 'signup';
   const [form, setForm] = useState({ username: '', email: '', password: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [providerBusy, setProviderBusy] = useState('');
 
   function update(key, value) { setForm((current) => ({ ...current, [key]: value })); }
 
@@ -545,12 +631,33 @@ function AuthPage({ mode, config, onSignedIn }) {
         return;
       }
       const current = await api('/api/auth/me', { session: nextSession });
+      if (supabaseClient) {
+        const { error: signOutError } = await supabaseClient.auth.signOut();
+        if (signOutError) throw signOutError;
+      }
       onSignedIn(nextSession, current.profile);
       navigate('/home');
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function signInWithProvider(provider) {
+    setProviderBusy(provider);
+    setError('');
+    setMessage('');
+    try {
+      if (!supabaseClient) throw new Error('Social sign-in is unavailable. Check your Supabase configuration.');
+      const { error: oauthError } = await supabaseClient.auth.signInWithOAuth({
+        provider,
+        options: { redirectTo: `${window.location.origin}/auth/callback` },
+      });
+      if (oauthError) throw oauthError;
+    } catch (requestError) {
+      setError(requestError.message);
+      setProviderBusy('');
     }
   }
 
@@ -575,6 +682,15 @@ function AuthPage({ mode, config, onSignedIn }) {
           {message && <div className="form-success" role="status">{message}</div>}
           {!config?.supabaseConfigured && <div className="form-hint">Authentication needs Supabase configuration. Add <code>SUPABASE_ANON_KEY</code> to <code>.env</code>, then restart the app.</div>}
           <button type="submit" className="button button-primary button-wide" disabled={busy}>{busy ? 'Please wait…' : isSignup ? 'Create account' : 'Log in'} <Icon name="arrow" size={17} /></button>
+          <div className="auth-divider"><span>or continue with</span></div>
+          <div className="oauth-options" aria-label="Sign in with a provider">
+            {[['google', 'Google'], ['facebook', 'Facebook'], ['spotify', 'Spotify']].map(([provider, label]) => (
+              <button key={provider} type="button" className="oauth-button" aria-label={`Continue with ${label}`} onClick={() => signInWithProvider(provider)} disabled={!supabaseClient || busy || Boolean(providerBusy)}>
+                <OAuthLogo provider={provider} />
+                <span>{providerBusy === provider ? 'Connecting…' : label}</span>
+              </button>
+            ))}
+          </div>
           <p className="auth-switch">{isSignup ? 'Already have an account?' : 'New to SoundCircle?'} <Link to={isSignup ? '/login' : '/signup'}>{isSignup ? 'Log in' : 'Create an account'}</Link></p>
           <p className="auth-terms">By continuing, you agree to keep recommendations kind, personal, and about music—not audio uploads.</p>
         </form>
@@ -889,6 +1005,7 @@ function SongDetailPage({ id, config, session, notify }) {
   const song = post.song || {};
   const author = post.author || {};
   const year = song.release_date ? new Date(song.release_date).getFullYear() : '';
+  const listeningLinks = songListeningLinks(song);
   return (
     <>
       {post.preview && <ConfigNotice config={config} />}
@@ -900,7 +1017,12 @@ function SongDetailPage({ id, config, session, notify }) {
         </div>
         <div className="detail-author"><Avatar profile={author} /><div><span>Recommended by</span><Link to={`/users/${encodeURIComponent(author.username || 'listener')}`}><strong>@{author.username}</strong></Link></div><time>{relativeTime(post.createdAt)}</time></div>
         <blockquote className="detail-explanation">“{post.explanation}”</blockquote>
-        <div className="detail-actions"><button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={toggleLike} disabled={post.preview}><Icon name="heart" /><span>{post.likesCount} likes</span></button><button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={toggleSave} disabled={post.preview || saveBusy} aria-pressed={Boolean(post.saved)}><Icon name="bookmark" /><span>{saveBusy ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save song'}</span></button><span className="action-button"><Icon name="message" /><span>{post.commentsCount} comments</span></span></div>
+        {listeningLinks.length > 0 && <div className="listening-links"><span>FIND THIS SONG</span><div>{listeningLinks.map((link) => <a key={link.label} href={link.href} target="_blank" rel="noopener noreferrer">{link.label}</a>)}</div></div>}
+        <div className="detail-actions">
+          <button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={toggleLike} disabled={post.preview}><Icon name="heart" /><span>{post.likesCount} likes</span></button>
+          <Link to="#comments" className="action-button"><Icon name="message" /><span>{post.commentsCount} comments</span></Link>
+          <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={toggleSave} disabled={post.preview || saveBusy} aria-pressed={Boolean(post.saved)}><Icon name="bookmark" /><span>{saveBusy ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save song'}</span></button>
+        </div>
       </article>
       <section id="comments" className="comments-section">
         <div className="feed-section-title"><div><h2>The conversation</h2><p>What did this song make you feel?</p></div></div>
@@ -939,17 +1061,6 @@ function FollowingPage({ config, session, notify }) {
     return () => { active = false; };
   }, [config, session]);
 
-  async function toggleLike(post) {
-    const liked = !post.liked;
-    setRecommendations((current) => current.map((item) => item.id === post.id ? { ...item, liked, likesCount: item.likesCount + (liked ? 1 : -1) } : item));
-    try {
-      await api(`/api/recommendations/${post.id}/like`, { method: liked ? 'POST' : 'DELETE', session });
-    } catch (requestError) {
-      setRecommendations((current) => current.map((item) => item.id === post.id ? { ...item, liked: !liked, likesCount: item.likesCount + (liked ? -1 : 1) } : item));
-      notify(requestError.message);
-    }
-  }
-
   async function toggleSave(post) {
     const saved = !post.saved;
     setRecommendations((current) => current.map((item) => item.id === post.id ? { ...item, saved } : item));
@@ -975,7 +1086,7 @@ function FollowingPage({ config, session, notify }) {
       {tab === 'recommendations' && <section id="following-recommendations-panel" role="tabpanel" aria-labelledby="following-recommendations-tab">
         {recommendations.length === 0
           ? <div className="empty-state"><div className="empty-icon"><Icon name="music" /></div><h3>{profiles.length ? 'No recommendations from your circle yet.' : 'Your music circle is still growing.'}</h3><p>{profiles.length ? 'New song picks from people you follow will appear here.' : 'Find listeners to follow and their recommendations will show up here.'}</p><Link to="/search?type=people" className="button button-primary">Find people</Link></div>
-          : recommendations.map((post) => <RecommendationCard key={post.id} post={post} onLike={() => toggleLike(post)} onSave={() => toggleSave(post)} />)}
+          : recommendations.map((post) => <RecommendationCard key={post.id} post={post} onSave={() => toggleSave(post)} />)}
       </section>}
       {tab === 'people' && <section id="following-people-panel" role="tabpanel" aria-labelledby="following-people-tab">
         {profiles.length === 0
@@ -1019,7 +1130,7 @@ function SavedPage({ config, session, notify }) {
       <SectionHeading eyebrow="YOUR LISTENING SHELF" title="Saved songs" description="Recommendations you’ve saved to revisit later." />
       {recommendations.length === 0
         ? <div className="empty-state"><div className="empty-icon"><Icon name="bookmark" /></div><h3>Your saved shelf is empty.</h3><p>Save a recommendation from the feed or a song’s story to keep it here.</p><Link to="/home" className="button button-primary">Explore recommendations</Link></div>
-        : recommendations.map((post) => <RecommendationCard key={post.id} post={post} readOnly onSave={() => removeSaved(post)} />)}
+        : recommendations.map((post) => <RecommendationCard key={post.id} post={post} onSave={() => removeSaved(post)} />)}
     </>
   );
 }
@@ -1056,10 +1167,84 @@ function FollowButton({ username, session, notify }) {
   return <button className={`button ${following ? 'button-secondary' : 'button-primary'} button-small`} type="button" onClick={toggleFollow} disabled={loading}>{loading ? 'Please wait…' : following ? 'Following' : 'Follow'}</button>;
 }
 
+function ProfileConnections({ username, stats }) {
+  const [direction, setDirection] = useState('');
+  const [profiles, setProfiles] = useState([]);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!direction) return undefined;
+    let active = true;
+    setProfiles([]);
+    setNextOffset(0);
+    setHasMore(false);
+    setError('');
+    setLoading(true);
+    api(`/api/profiles/${encodeURIComponent(username)}/connections?direction=${direction}&limit=30&offset=0`)
+      .then((data) => {
+        if (!active) return;
+        setProfiles(data.profiles);
+        setNextOffset(data.nextOffset);
+        setHasMore(data.hasMore);
+      })
+      .catch((requestError) => { if (active) setError(requestError.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [direction, username]);
+
+  async function loadMore() {
+    setLoadingMore(true);
+    setError('');
+    try {
+      const data = await api(`/api/profiles/${encodeURIComponent(username)}/connections?direction=${direction}&limit=30&offset=${nextOffset}`);
+      setProfiles((current) => [...current, ...data.profiles]);
+      setNextOffset(data.nextOffset);
+      setHasMore(data.hasMore);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  function selectDirection(nextDirection) {
+    setDirection((current) => current === nextDirection ? '' : nextDirection);
+  }
+
+  return (
+    <>
+      <div className="profile-stats" aria-label="Profile connections">
+        <button type="button" aria-expanded={direction === 'followers'} aria-controls="profile-connections" onClick={() => selectDirection('followers')}>
+          <strong>{stats?.followersCount ?? 0}</strong><span>Followers</span>
+        </button>
+        <button type="button" aria-expanded={direction === 'following'} aria-controls="profile-connections" onClick={() => selectDirection('following')}>
+          <strong>{stats?.followingCount ?? 0}</strong><span>Following</span>
+        </button>
+      </div>
+      {direction && <section id="profile-connections" className="profile-connections" aria-labelledby="profile-connections-title">
+        <div className="edit-form-heading">
+          <h3 id="profile-connections-title">{direction === 'followers' ? 'Followers' : 'Following'}</h3>
+          <button type="button" className="icon-button" onClick={() => setDirection('')} aria-label="Close connections list"><Icon name="close" /></button>
+        </div>
+        {loading && <p className="helper-note" role="status">Loading {direction}…</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {!loading && !error && profiles.length === 0 && <p className="empty-inline">No {direction} yet.</p>}
+        {profiles.length > 0 && <div className="followed-list">{profiles.map((person) => <Link className="followed-person" to={`/users/${encodeURIComponent(person.username)}`} key={person.id}><Avatar profile={person} /><span className="followed-person-info"><strong>@{person.username}</strong><small>{person.bio || 'Music lover'}</small></span><Icon name="arrow" size={17} /></Link>)}</div>}
+        {hasMore && <button type="button" className="button button-secondary button-small" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more'}</button>}
+      </section>}
+    </>
+  );
+}
+
 function ProfilePage({ config, session, profile, onProfileChange, notify }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ username: profile?.username || '', bio: profile?.bio || '', avatarUrl: profile?.avatar_url || '' });
   const [recommendations, setRecommendations] = useState([]);
+  const [stats, setStats] = useState(null);
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
 
@@ -1068,10 +1253,10 @@ function ProfilePage({ config, session, profile, onProfileChange, notify }) {
   }, [profile]);
 
   useEffect(() => {
-    if (!profile?.username || !config?.supabaseConfigured) { setState('empty'); return; }
+    if (!profile?.username || !config?.supabaseConfigured) { setStats(null); setState('empty'); return; }
     let active = true;
     api(`/api/profiles/${encodeURIComponent(profile.username)}`)
-      .then((data) => { if (active) { setRecommendations(data.recommendations); setState('ready'); } })
+      .then((data) => { if (active) { setRecommendations(data.recommendations); setStats(data.stats); setState('ready'); } })
       .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
     return () => { active = false; };
   }, [profile?.username, config]);
@@ -1096,13 +1281,14 @@ function ProfilePage({ config, session, profile, onProfileChange, notify }) {
         <Avatar profile={profile} size="large" />
         <div className="profile-header-copy"><h2>@{profile?.username}</h2><p>{profile?.bio || 'Add a bio to tell your music circle a little about you.'}</p><span className="profile-member">Member since {profile?.created_at ? new Date(profile.created_at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) : 'recently'}</span></div>
       </section>
+      {state === 'ready' && <ProfileConnections username={profile.username} stats={stats} />}
       {editing && <form className="profile-edit-form" onSubmit={saveProfile}><div className="edit-form-heading"><h3>Edit your profile</h3><button type="button" className="icon-button" onClick={() => setEditing(false)} aria-label="Close profile editor"><Icon name="close" /></button></div><label>Username<input value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} minLength={3} maxLength={24} pattern="[A-Za-z0-9_]+" required /></label><label>Profile picture URL <span className="muted">(optional, HTTPS)</span><input type="url" value={form.avatarUrl} onChange={(event) => setForm({ ...form, avatarUrl: event.target.value })} placeholder="https://…" /></label><label>Bio<textarea value={form.bio} onChange={(event) => setForm({ ...form, bio: event.target.value })} maxLength={160} placeholder="What kind of music do you love?" /></label>{error && <p className="form-error">{error}</p>}<button className="button button-primary" type="submit">Save profile</button></form>}
       <div className="profile-posts-heading"><h2>Your recommendations</h2><div className="profile-posts-links"><Link to="/saved" className="text-link"><Icon name="bookmark" size={15} />Saved songs</Link><Link to="/create" className="text-link">Share a song <Icon name="arrow" size={15} /></Link></div></div>
       {state === 'loading' && <div className="skeleton-card" />}
       {state === 'error' && <div className="inline-error" role="alert">{error}</div>}
       {state === 'empty' && <div className="setup-notice">Connect Supabase to load your recommendations.</div>}
       {state === 'ready' && recommendations.length === 0 && <div className="empty-state compact"><h3>No recommendations yet</h3><p>Share one song and tell your circle why you love it.</p><Link to="/create" className="button button-primary">Recommend a song</Link></div>}
-      {state === 'ready' && recommendations.map((post) => <RecommendationCard key={post.id} post={post} readOnly />)}
+      {state === 'ready' && recommendations.map((post) => <RecommendationCard key={post.id} post={post} />)}
     </>
   );
 }
@@ -1127,7 +1313,15 @@ function PublicProfilePage({ username, config, session, profile, notify }) {
   }
   if (state === 'loading') return <div className="skeleton-card" />;
   if (state === 'error' || state === 'preview') return <div className="empty-state"><h3>{state === 'error' ? 'Profile not available' : 'Connect to meet this listener'}</h3><p>{error || 'Public profiles will appear when the community database is connected.'}</p><Link to="/home" className="text-link">Back to community</Link></div>;
-  return <><SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${data.profile.username}`} description={data.profile.bio || 'A music lover sharing songs with the community.'} action={!isOwnProfile && <FollowButton username={data.profile.username} session={session} notify={notify} />} /><section className="profile-header-card"><Avatar profile={data.profile} size="large" /><div className="profile-header-copy"><h2>@{data.profile.username}</h2><p>{data.profile.bio}</p></div></section><h2 className="profile-posts-heading">Song recommendations</h2>{data.recommendations.length ? data.recommendations.map((post) => <RecommendationCard key={post.id} post={post} readOnly />) : <div className="empty-state compact"><h3>No recommendations yet</h3></div>}</>;
+  return (
+    <>
+      <SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${data.profile.username}`} description={data.profile.bio || 'A music lover sharing songs with the community.'} action={!isOwnProfile && <FollowButton username={data.profile.username} session={session} notify={notify} />} />
+      <section className="profile-header-card"><Avatar profile={data.profile} size="large" /><div className="profile-header-copy"><h2>@{data.profile.username}</h2><p>{data.profile.bio}</p></div></section>
+      <ProfileConnections username={data.profile.username} stats={data.stats} />
+      <h2 className="profile-posts-heading">Song recommendations</h2>
+      {data.recommendations.length ? data.recommendations.map((post) => <RecommendationCard key={post.id} post={post} />) : <div className="empty-state compact"><h3>No recommendations yet</h3></div>}
+    </>
+  );
 }
 
 createRoot(document.getElementById('root')).render(<App />);

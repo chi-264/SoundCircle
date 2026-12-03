@@ -75,6 +75,26 @@ async function supabaseRequest(resource, { method = 'GET', token, body, prefer }
   return data;
 }
 
+async function supabaseCount(resource) {
+  requireSupabase();
+  const response = await fetch(`${supabaseUrl}${resource}`, {
+    headers: {
+      apikey: supabaseKey,
+      authorization: `Bearer ${supabaseKey}`,
+      accept: 'application/json',
+      prefer: 'count=exact',
+      range: '0-0',
+    },
+  });
+  const data = await readResponse(response);
+  if (!response.ok) {
+    throw new HttpError(response.status, data?.msg || data?.message || 'Supabase count request failed.');
+  }
+  const match = response.headers.get('content-range')?.match(/\/(\d+|\*)$/);
+  if (!match || match[1] === '*') throw new HttpError(502, 'Could not determine profile connection counts.');
+  return Number(match[1]);
+}
+
 async function authRequest(resource, { method = 'GET', token, body } = {}) {
   requireSupabase();
   const headers = { apikey: supabaseKey, accept: 'application/json' };
@@ -105,12 +125,16 @@ async function profileFor(user, token) {
   const rows = await supabaseRequest(`/rest/v1/profiles?${query}`, { token });
   if (rows?.[0]) return rows[0];
 
-  const metadataUsername = user.user_metadata?.username || user.email?.split('@')[0] || 'listener';
+  const preferredUsername = user.user_metadata?.username;
+  const username = typeof preferredUsername === 'string' && /^[a-zA-Z0-9_]{3,24}$/.test(preferredUsername)
+    ? preferredUsername
+    : `${String(user.user_metadata?.preferred_username || user.email?.split('@')[0] || 'listener')
+      .toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 15) || 'listener'}_${user.id.replaceAll('-', '').slice(0, 8)}`;
   const inserted = await supabaseRequest('/rest/v1/profiles?on_conflict=id', {
     method: 'POST',
     token,
     prefer: 'resolution=merge-duplicates,return=representation',
-    body: { id: user.id, username: metadataUsername },
+    body: { id: user.id, username },
   });
   if (!inserted?.[0]) throw new HttpError(500, 'Could not load your profile.');
   return inserted[0];
@@ -358,7 +382,11 @@ async function lookupCatalogSong(provider, providerId) {
 }
 
 app.get('/api/config', (_req, res) => {
-  res.json({ supabaseConfigured, musicSearchAvailable: true });
+  res.json({
+    supabaseConfigured,
+    ...(supabaseConfigured ? { supabaseUrl, supabaseAnonKey: supabaseKey } : {}),
+    musicSearchAvailable: true,
+  });
 });
 
 app.get('/api/health', (_req, res) => {
@@ -812,10 +840,67 @@ app.get('/api/profiles/:username', async (req, res, next) => {
       order: 'created_at.desc',
       limit: '30',
     });
-    const recommendations = await supabaseRequest(`/rest/v1/recommendations?${recommendationsQuery}`);
+    const followersQuery = new URLSearchParams({
+      select: 'follower_id',
+      following_id: `eq.${target.id}`,
+    });
+    const followingQuery = new URLSearchParams({
+      select: 'following_id',
+      follower_id: `eq.${target.id}`,
+    });
+    const [recommendations, followersCount, followingCount] = await Promise.all([
+      supabaseRequest(`/rest/v1/recommendations?${recommendationsQuery}`),
+      supabaseCount(`/rest/v1/follows?${followersQuery}`),
+      supabaseCount(`/rest/v1/follows?${followingQuery}`),
+    ]);
     res.json({
       profile: target,
+      stats: { followersCount, followingCount },
       recommendations: (recommendations || []).map((row) => mapRecommendation(row, null)),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/profiles/:username/connections', async (req, res, next) => {
+  try {
+    const username = String(req.params.username || '');
+    if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) throw new HttpError(400, 'Invalid username.');
+    const direction = String(req.query.direction || '');
+    if (direction !== 'followers' && direction !== 'following') {
+      throw new HttpError(400, 'Choose followers or following.');
+    }
+    const limit = Number(req.query.limit ?? 30);
+    const offset = Number(req.query.offset ?? 0);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0) {
+      throw new HttpError(400, 'Invalid profile connection page.');
+    }
+
+    const target = await findProfileByUsername(username);
+    const idColumn = direction === 'followers' ? 'follower_id' : 'following_id';
+    const targetColumn = direction === 'followers' ? 'following_id' : 'follower_id';
+    const followsQuery = new URLSearchParams({
+      select: idColumn,
+      [targetColumn]: `eq.${target.id}`,
+      order: 'created_at.desc',
+      limit: String(limit),
+      offset: String(offset),
+    });
+    const follows = await supabaseRequest(`/rest/v1/follows?${followsQuery}`);
+    const profileIds = (follows || []).map((follow) => follow[idColumn]);
+    if (!profileIds.length) return res.json({ profiles: [], hasMore: false, nextOffset: offset });
+
+    const profilesQuery = new URLSearchParams({
+      select: 'id,username,avatar_url,bio,created_at',
+      id: `in.(${profileIds.join(',')})`,
+    });
+    const profiles = await supabaseRequest(`/rest/v1/profiles?${profilesQuery}`);
+    const profilesById = new Map((profiles || []).map((profile) => [profile.id, profile]));
+    res.json({
+      profiles: profileIds.map((id) => profilesById.get(id)).filter(Boolean),
+      hasMore: follows.length === limit,
+      nextOffset: offset + follows.length,
     });
   } catch (error) {
     next(error);

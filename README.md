@@ -28,14 +28,27 @@ npm start
 
 Only the Supabase anon/publishable key belongs in application configuration. Never put a Supabase service-role key in the browser or commit it to source control.
 
+## OAuth setup
+
+Google, Facebook, and Spotify sign-in use Supabase Auth. Enable each provider in the Supabase dashboard and add its client ID and secret there; do not put OAuth secrets in this app's `.env` or share them in chat. Register Supabase's provider callback URL (`https://<project-ref>.supabase.co/auth/v1/callback`) with each provider, then allow the app callback in Supabase Auth URL Configuration:
+
+- Local: `http://localhost:3000/auth/callback`
+- Production: `https://<your-app-domain>/auth/callback`
+
+Apply `202612030005_oauth_profile_usernames.sql` before the first OAuth signup so new provider accounts receive a valid unique username.
+
+Apple/iTunes is not configured as an OAuth provider. Song detail pages instead link to Apple Music, Spotify, and YouTube Music search results.
+
 ## MVP included
 
 - Sign up, log in, and log out through Supabase Auth.
+- Sign in with Google, Facebook, or Spotify when those providers are enabled in Supabase Auth.
 - A username, profile picture URL, and short bio.
 - Search by song title, artist, or album, returning song results only.
 - Publish one song with a personal explanation.
 - A community feed, likes, and comments.
-- Follow listeners, browse their recommendations in a Following feed, and save recommendations to a personal library.
+- Follow listeners, view follower/following counts and lists, browse recommendations in a Following feed, and save recommendations to a personal library.
+- Find recommended songs on Apple Music, Spotify, or YouTube Music from song detail pages.
 - Responsive desktop, tablet, and mobile layouts.
 
 User following, username search, and saved recommendations are Should-have features that build on the completed Must-have release.
