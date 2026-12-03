@@ -240,8 +240,8 @@ function App() {
     page = <AuthPage mode={pathname.slice(1)} {...pageProps} />;
   } else if (pathname === '/') {
     page = <LandingPage config={config} />;
-  } else if (pathname === '/search') {
-    page = <SearchPage initialQuery={params.get('q') || ''} {...pageProps} />;
+  } else if (pathname === '/search' || pathname === '/people') {
+    page = <SearchPage key={route} initialQuery={params.get('q') || ''} initialMode={pathname === '/people' ? 'people' : params.get('type')} {...pageProps} />;
   } else if (pathname === '/create') {
     page = <CreatePage {...pageProps} />;
   } else if (pathname === '/following') {
@@ -287,7 +287,7 @@ function AppShell({ children, profile, session, onLogout, onNotify }) {
         <div className="sidebar-label">YOUR SPACE</div>
         <nav className="side-nav" aria-label="Main navigation">
           <Link to="/home" className={window.location.pathname === '/home' ? 'nav-item active' : 'nav-item'}><Icon name="home" />Home</Link>
-          <Link to="/search" className={window.location.pathname === '/search' ? 'nav-item active' : 'nav-item'}><Icon name="search" />Search songs</Link>
+          <Link to="/search" className={window.location.pathname === '/search' || window.location.pathname === '/people' ? 'nav-item active' : 'nav-item'}><Icon name="search" />Search</Link>
           <Link to="/following" className={window.location.pathname === '/following' ? 'nav-item active' : 'nav-item'}><Icon name="users" />Following</Link>
           <Link to="/profile" className={window.location.pathname === '/profile' ? 'nav-item active' : 'nav-item'}><Icon name="user" />Profile</Link>
         </nav>
@@ -346,7 +346,7 @@ function AppShell({ children, profile, session, onLogout, onNotify }) {
 
       <nav className="mobile-nav" aria-label="Mobile navigation">
         <Link to="/home" className={window.location.pathname === '/home' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="home" size={21} /><span>Home</span></Link>
-        <Link to="/search" className={window.location.pathname === '/search' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="search" size={21} /><span>Search</span></Link>
+        <Link to="/search" className={window.location.pathname === '/search' || window.location.pathname === '/people' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="search" size={21} /><span>Search</span></Link>
         <Link to="/following" className={window.location.pathname === '/following' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="users" size={21} /><span>Following</span></Link>
         <Link to="/create" className="mobile-create" aria-label="Share a song"><Icon name="plus" size={23} /></Link>
         <Link to={session ? '/profile' : '/login'} className="mobile-nav-item"><Icon name="user" size={21} /><span>Profile</span></Link>
@@ -586,17 +586,24 @@ function LandingPage({ config }) {
   );
 }
 
-function SearchPage({ initialQuery, config, session, notify }) {
+function SearchPage({ initialQuery, initialMode, config, session, profile, notify }) {
+  const searchType = initialMode === 'people' ? 'people' : 'songs';
   const [query, setQuery] = useState(initialQuery);
   const [results, setResults] = useState([]);
+  const [people, setPeople] = useState([]);
   const [state, setState] = useState(initialQuery ? 'loading' : 'idle');
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(initialQuery);
 
   const runSearch = useCallback(async (term) => {
     const value = term.trim();
-    if (value.length < 2) {
-      setError('Enter at least 2 characters to search.');
+    const valid = searchType === 'people'
+      ? /^[a-zA-Z0-9_]{2,24}$/.test(value)
+      : value.length >= 2 && value.length <= 100;
+    if (!valid) {
+      setError(searchType === 'people'
+        ? 'Use 2–24 letters, numbers, or underscores to search.'
+        : 'Enter 2–100 characters to search.');
       setState('error');
       return;
     }
@@ -604,20 +611,26 @@ function SearchPage({ initialQuery, config, session, notify }) {
     setError('');
     setSearched(value);
     try {
-      const data = await api(`/api/music/search?q=${encodeURIComponent(value)}`);
-      setResults(data.songs);
+      if (searchType === 'people') {
+        const data = await api(`/api/users/search?q=${encodeURIComponent(value)}`);
+        setPeople(data.profiles);
+      } else {
+        const data = await api(`/api/music/search?q=${encodeURIComponent(value)}`);
+        setResults(data.songs);
+      }
       setState('ready');
     } catch (requestError) {
       setError(requestError.message);
       setState('error');
     }
-  }, []);
+  }, [searchType]);
 
   useEffect(() => {
     if (initialQuery) runSearch(initialQuery);
   }, [initialQuery, runSearch]);
 
   function submit(event) { event.preventDefault(); runSearch(query); }
+  function changeSearchType(type) { navigate(type === 'songs' ? '/search?type=songs' : '/search?type=people'); }
   function recommend(song) {
     if (!session) {
       notify('Sign in to recommend a song.');
@@ -630,19 +643,27 @@ function SearchPage({ initialQuery, config, session, notify }) {
 
   return (
     <>
-      <SectionHeading eyebrow="SONG CATALOG" title="Search songs" description="Search by title, artist, or album. Results are individual songs." />
+      <SectionHeading eyebrow="DISCOVER" title="Search" description="Find songs to recommend or listeners to follow." />
+      <div className="search-tabs" role="tablist" aria-label="Search category">
+        <button type="button" role="tab" aria-selected={searchType === 'songs'} className={searchType === 'songs' ? 'search-tab active' : 'search-tab'} onClick={() => changeSearchType('songs')}><Icon name="music" size={17} /> Songs</button>
+        <button type="button" role="tab" aria-selected={searchType === 'people'} className={searchType === 'people' ? 'search-tab active' : 'search-tab'} onClick={() => changeSearchType('people')}><Icon name="users" size={17} /> People</button>
+      </div>
       <form className="search-page-form" onSubmit={submit}>
         <Icon name="search" />
-        <input autoFocus aria-label="Search the music catalog" placeholder="Try a song, artist, or album…" value={query} onChange={(event) => setQuery(event.target.value)} />
+        <input autoFocus aria-label={searchType === 'people' ? 'Search listeners by username' : 'Search the music catalog'} placeholder={searchType === 'people' ? 'Search usernames…' : 'Try a song, artist, or album…'} value={query} onChange={(event) => setQuery(event.target.value)} />
         <button className="button button-primary" type="submit" disabled={state === 'loading'}>{state === 'loading' ? 'Searching…' : 'Search'}</button>
       </form>
-      {searched && state === 'ready' && <div className="results-caption">SONGS MATCHING <strong>“{searched}”</strong><span>{results.length} results</span></div>}
-      {state === 'idle' && <div className="search-welcome"><div className="search-welcome-icon"><Icon name="music" size={28} /></div><h3>What song is on your mind?</h3><p>Artist and album searches find songs for you to recommend.</p><div className="search-suggestions"><span>Try</span>{['Space Song', 'Laufey', 'Dream Pop'].map((term) => <button key={term} type="button" onClick={() => { setQuery(term); runSearch(term); }}>{term}</button>)}</div></div>}
+      {searched && state === 'ready' && <div className="results-caption">{searchType === 'people' ? 'LISTENERS' : 'SONGS'} MATCHING <strong>“{searched}”</strong><span>{searchType === 'people' ? people.length : results.length} results</span></div>}
+      {state === 'idle' && searchType === 'songs' && <div className="search-welcome"><div className="search-welcome-icon"><Icon name="music" size={28} /></div><h3>What song is on your mind?</h3><p>Artist and album searches find songs for you to recommend.</p><div className="search-suggestions"><span>Try</span>{['Space Song', 'Laufey', 'Dream Pop'].map((term) => <button key={term} type="button" onClick={() => { setQuery(term); runSearch(term); }}>{term}</button>)}</div></div>}
+      {state === 'idle' && searchType === 'people' && <div className="search-welcome"><div className="search-welcome-icon"><Icon name="users" size={28} /></div><h3>Find your music people</h3><p>Search for a username to view a listener’s profile and follow them.</p></div>}
       {state === 'loading' && <div className="search-results-list"><div className="skeleton-result" /><div className="skeleton-result" /><div className="skeleton-result" /></div>}
       {state === 'error' && <div className="inline-error" role="alert"><strong>Search didn’t work.</strong><span>{error}</span></div>}
-      {state === 'ready' && results.length === 0 && <div className="empty-state compact"><div className="empty-icon"><Icon name="search" /></div><h3>No songs found</h3><p>Try a different title, artist, or album name.</p></div>}
-      {state === 'ready' && results.length > 0 && <div className="search-results-list">{results.map((song) => <SongResult key={song.providerId} song={song} onRecommend={() => recommend(song)} />)}</div>}
-      {!config?.supabaseConfigured && <p className="helper-note">Song search uses the public iTunes Search API. Recommendations need Supabase setup.</p>}
+      {state === 'ready' && searchType === 'songs' && results.length === 0 && <div className="empty-state compact"><div className="empty-icon"><Icon name="search" /></div><h3>No songs found</h3><p>Try a different title, artist, or album name.</p></div>}
+      {state === 'ready' && searchType === 'songs' && results.length > 0 && <div className="search-results-list">{results.map((song) => <SongResult key={song.providerId} song={song} onRecommend={() => recommend(song)} />)}</div>}
+      {state === 'ready' && searchType === 'people' && people.length === 0 && <div className="empty-state compact"><div className="empty-icon"><Icon name="users" /></div><h3>No listeners found</h3><p>Try another username.</p></div>}
+      {state === 'ready' && searchType === 'people' && people.length > 0 && <div className="people-results">{people.map((person) => <article className="person-result" key={person.id}><Link to={`/users/${encodeURIComponent(person.username)}`} className="person-result-link"><Avatar profile={person} /><span><strong>@{person.username}{person.id === profile?.id ? ' (you)' : ''}</strong><small>{person.bio || 'Music lover'}</small></span></Link>{person.id !== profile?.id && <FollowButton username={person.username} session={session} notify={notify} />}</article>)}</div>}
+      {searchType === 'songs' && !config?.supabaseConfigured && <p className="helper-note">Song search uses the public iTunes Search API. Recommendations need Supabase setup.</p>}
+      {searchType === 'people' && !session && state === 'ready' && <p className="helper-note">Browse listeners while signed out; log in to follow them.</p>}
     </>
   );
 }
@@ -855,10 +876,42 @@ function FollowingPage({ config, session }) {
     <>
       <SectionHeading eyebrow="YOUR MUSIC CIRCLE" title="Following" description="Listeners whose song recommendations you want to keep up with." />
       {profiles.length === 0
-        ? <div className="empty-state"><div className="empty-icon"><Icon name="users" /></div><h3>Your music circle is still growing.</h3><p>Visit a listener’s public profile and follow them to see them here.</p><Link to="/home" className="button button-primary">Explore recommendations</Link></div>
+        ? <div className="empty-state"><div className="empty-icon"><Icon name="users" /></div><h3>Your music circle is still growing.</h3><p>Search for a listener by username and follow them to see them here.</p><Link to="/search?type=people" className="button button-primary">Find people</Link></div>
         : <div className="followed-list">{profiles.map((person) => <Link className="followed-person" to={`/users/${encodeURIComponent(person.username)}`} key={person.id}><Avatar profile={person} /><span><strong>@{person.username}</strong><small>{person.bio || 'Music lover'}</small></span><Icon name="arrow" size={17} /></Link>)}</div>}
     </>
   );
+}
+
+function FollowButton({ username, session, notify }) {
+  const [following, setFollowing] = useState(false);
+  const [loading, setLoading] = useState(Boolean(session));
+
+  useEffect(() => {
+    if (!session) { setFollowing(false); setLoading(false); return; }
+    let active = true;
+    setLoading(true);
+    api(`/api/follows/${encodeURIComponent(username)}`, { session })
+      .then((response) => { if (active) { setFollowing(response.following); setLoading(false); } })
+      .catch((error) => { if (active) { setLoading(false); notify(error.message); } });
+    return () => { active = false; };
+  }, [username, session, notify]);
+
+  async function toggleFollow() {
+    const nextFollowing = !following;
+    setFollowing(nextFollowing);
+    setLoading(true);
+    try {
+      await api(`/api/follows/${encodeURIComponent(username)}`, { method: nextFollowing ? 'POST' : 'DELETE', session });
+    } catch (error) {
+      setFollowing(!nextFollowing);
+      notify(error.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (!session) return <Link to="/login" className="button button-secondary button-small">Log in to follow</Link>;
+  return <button className={`button ${following ? 'button-secondary' : 'button-primary'} button-small`} type="button" onClick={toggleFollow} disabled={loading}>{loading ? 'Please wait…' : following ? 'Following' : 'Follow'}</button>;
 }
 
 function ProfilePage({ config, session, profile, onProfileChange, notify }) {
@@ -916,8 +969,6 @@ function PublicProfilePage({ username, config, session, profile, notify }) {
   const [data, setData] = useState(null);
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
-  const [following, setFollowing] = useState(false);
-  const [followLoading, setFollowLoading] = useState(true);
   useEffect(() => {
     if (!config?.supabaseConfigured) { setState('preview'); return; }
     let active = true;
@@ -929,41 +980,12 @@ function PublicProfilePage({ username, config, session, profile, notify }) {
   const sample = previewPosts.find((post) => post.author.username.toLowerCase() === username.toLowerCase());
   const isOwnProfile = Boolean(profile?.username && profile.username.toLowerCase() === username.toLowerCase());
 
-  useEffect(() => {
-    if (!session || isOwnProfile || !config?.supabaseConfigured) {
-      setFollowing(false);
-      setFollowLoading(false);
-      return;
-    }
-    let active = true;
-    setFollowLoading(true);
-    api(`/api/follows/${encodeURIComponent(username)}`, { session })
-      .then((response) => { if (active) { setFollowing(response.following); setFollowLoading(false); } })
-      .catch((requestError) => { if (active) { setFollowLoading(false); notify(requestError.message); } });
-    return () => { active = false; };
-  }, [username, session, isOwnProfile, config, notify]);
-
-  async function toggleFollow() {
-    if (!session) { navigate('/login'); return; }
-    const nextFollowing = !following;
-    setFollowing(nextFollowing);
-    setFollowLoading(true);
-    try {
-      await api(`/api/follows/${encodeURIComponent(username)}`, { method: nextFollowing ? 'POST' : 'DELETE', session });
-    } catch (requestError) {
-      setFollowing(!nextFollowing);
-      notify(requestError.message);
-    } finally {
-      setFollowLoading(false);
-    }
-  }
-
   if (state === 'preview' && sample) {
     return <><ConfigNotice config={config} /><SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${sample.author.username}`} description="A music lover sharing songs with the community." /> <RecommendationCard post={{ ...sample, preview: true }} /></>;
   }
   if (state === 'loading') return <div className="skeleton-card" />;
   if (state === 'error' || state === 'preview') return <div className="empty-state"><h3>{state === 'error' ? 'Profile not available' : 'Connect to meet this listener'}</h3><p>{error || 'Public profiles will appear when the community database is connected.'}</p><Link to="/home" className="text-link">Back to community</Link></div>;
-  return <><SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${data.profile.username}`} description={data.profile.bio || 'A music lover sharing songs with the community.'} action={!isOwnProfile && (session ? <button className={`button ${following ? 'button-secondary' : 'button-primary'} button-small`} type="button" onClick={toggleFollow} disabled={followLoading}>{followLoading ? 'Please wait…' : following ? 'Following' : 'Follow'}</button> : <Link to="/login" className="button button-secondary button-small">Log in to follow</Link>)} /><section className="profile-header-card"><Avatar profile={data.profile} size="large" /><div className="profile-header-copy"><h2>@{data.profile.username}</h2><p>{data.profile.bio}</p></div></section><h2 className="profile-posts-heading">Song recommendations</h2>{data.recommendations.length ? data.recommendations.map((post) => <RecommendationCard key={post.id} post={post} readOnly />) : <div className="empty-state compact"><h3>No recommendations yet</h3></div>}</>;
+  return <><SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${data.profile.username}`} description={data.profile.bio || 'A music lover sharing songs with the community.'} action={!isOwnProfile && <FollowButton username={data.profile.username} session={session} notify={notify} />} /><section className="profile-header-card"><Avatar profile={data.profile} size="large" /><div className="profile-header-copy"><h2>@{data.profile.username}</h2><p>{data.profile.bio}</p></div></section><h2 className="profile-posts-heading">Song recommendations</h2>{data.recommendations.length ? data.recommendations.map((post) => <RecommendationCard key={post.id} post={post} readOnly />) : <div className="empty-state compact"><h3>No recommendations yet</h3></div>}</>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

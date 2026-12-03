@@ -494,6 +494,25 @@ app.get('/api/following', async (req, res, next) => {
   }
 });
 
+app.get('/api/users/search', async (req, res, next) => {
+  try {
+    const username = String(req.query.q || '').trim();
+    if (!/^[a-zA-Z0-9_]{2,24}$/.test(username)) {
+      throw new HttpError(400, 'Search with 2–24 letters, numbers, or underscores.');
+    }
+    const query = new URLSearchParams({
+      select: 'id,username,avatar_url,bio',
+      username: `ilike.*${username}*`,
+      order: 'username.asc',
+      limit: '20',
+    });
+    const profiles = await supabaseRequest(`/rest/v1/profiles?${query}`);
+    res.json({ profiles: profiles || [] });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get('/api/profiles/:username', async (req, res, next) => {
   try {
     const username = String(req.params.username || '');
