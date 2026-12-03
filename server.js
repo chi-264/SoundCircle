@@ -113,6 +113,17 @@ async function profileFor(user, token) {
   return inserted[0];
 }
 
+async function findProfileByUsername(username) {
+  const query = new URLSearchParams({
+    select: 'id,username,avatar_url,bio,created_at',
+    username: `eq.${username}`,
+    limit: '1',
+  });
+  const rows = await supabaseRequest(`/rest/v1/profiles?${query}`);
+  if (!rows?.[0]) throw new HttpError(404, 'Profile not found.');
+  return rows[0];
+}
+
 function mapRecommendation(row, currentUserId) {
   const likes = row.likes || [];
   const comments = row.comments || [];
@@ -401,22 +412,102 @@ app.post('/api/recommendations/:id/comments', async (req, res, next) => {
   }
 });
 
+app.get('/api/follows/:username', async (req, res, next) => {
+  try {
+    const { user } = await authenticatedUser(req);
+    const username = String(req.params.username || '');
+    if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) throw new HttpError(400, 'Invalid username.');
+    const target = await findProfileByUsername(username);
+    if (target.id === user.id) return res.json({ following: false });
+    const query = new URLSearchParams({
+      select: 'follower_id',
+      follower_id: `eq.${user.id}`,
+      following_id: `eq.${target.id}`,
+      limit: '1',
+    });
+    const rows = await supabaseRequest(`/rest/v1/follows?${query}`);
+    res.json({ following: Boolean(rows?.length) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/follows/:username', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    const username = String(req.params.username || '');
+    if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) throw new HttpError(400, 'Invalid username.');
+    const target = await findProfileByUsername(username);
+    if (target.id === user.id) throw new HttpError(400, 'You cannot follow your own profile.');
+    const query = new URLSearchParams({ on_conflict: 'follower_id,following_id' });
+    await supabaseRequest(`/rest/v1/follows?${query}`, {
+      method: 'POST',
+      token,
+      prefer: 'resolution=ignore-duplicates,return=minimal',
+      body: { follower_id: user.id, following_id: target.id },
+    });
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete('/api/follows/:username', async (req, res, next) => {
+  try {
+    const { token, user } = await authenticatedUser(req);
+    const username = String(req.params.username || '');
+    if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) throw new HttpError(400, 'Invalid username.');
+    const target = await findProfileByUsername(username);
+    const query = new URLSearchParams({
+      follower_id: `eq.${user.id}`,
+      following_id: `eq.${target.id}`,
+    });
+    await supabaseRequest(`/rest/v1/follows?${query}`, { method: 'DELETE', token });
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get('/api/following', async (req, res, next) => {
+  try {
+    const { user } = await authenticatedUser(req);
+    const followsQuery = new URLSearchParams({
+      select: 'following_id,created_at',
+      follower_id: `eq.${user.id}`,
+      order: 'created_at.desc',
+      limit: '500',
+    });
+    const follows = await supabaseRequest(`/rest/v1/follows?${followsQuery}`);
+    if (!follows?.length) return res.json({ profiles: [] });
+    const profilesQuery = new URLSearchParams({
+      select: 'id,username,avatar_url,bio,created_at',
+      id: `in.(${follows.map((follow) => follow.following_id).join(',')})`,
+    });
+    const profiles = await supabaseRequest(`/rest/v1/profiles?${profilesQuery}`);
+    const profilesById = new Map((profiles || []).map((profile) => [profile.id, profile]));
+    res.json({
+      profiles: follows.map((follow) => profilesById.get(follow.following_id)).filter(Boolean),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get('/api/profiles/:username', async (req, res, next) => {
   try {
     const username = String(req.params.username || '');
     if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) throw new HttpError(400, 'Invalid username.');
-    const query = new URLSearchParams({ select: 'id,username,avatar_url,bio,created_at', username: `eq.${username}`, limit: '1' });
-    const rows = await supabaseRequest(`/rest/v1/profiles?${query}`);
-    if (!rows?.[0]) throw new HttpError(404, 'Profile not found.');
+    const target = await findProfileByUsername(username);
     const recommendationsQuery = new URLSearchParams({
       select: recommendationSelect(),
-      user_id: `eq.${rows[0].id}`,
+      user_id: `eq.${target.id}`,
       order: 'created_at.desc',
       limit: '30',
     });
     const recommendations = await supabaseRequest(`/rest/v1/recommendations?${recommendationsQuery}`);
     res.json({
-      profile: rows[0],
+      profile: target,
       recommendations: (recommendations || []).map((row) => mapRecommendation(row, null)),
     });
   } catch (error) {

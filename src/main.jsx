@@ -120,6 +120,7 @@ function Icon({ name, size = 20 }) {
     search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 5 5" /></>,
     plus: <><path d="M12 5v14M5 12h14" /></>,
     user: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
+    users: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M16 4.8a3.5 3.5 0 0 1 0 6.7M18 14a6 6 0 0 1 3.5 5.5" /></>,
     heart: <path d="M20.8 8.7c0 4.1-8.8 10.3-8.8 10.3S3.2 12.8 3.2 8.7A4.4 4.4 0 0 1 12 6.3a4.4 4.4 0 0 1 8.8 2.4Z" />,
     message: <><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-6.5A7.5 7.5 0 1 1 20 11.5Z" /></>,
     arrow: <><path d="M5 12h14M13 6l6 6-6 6" /></>,
@@ -243,6 +244,8 @@ function App() {
     page = <SearchPage initialQuery={params.get('q') || ''} {...pageProps} />;
   } else if (pathname === '/create') {
     page = <CreatePage {...pageProps} />;
+  } else if (pathname === '/following') {
+    page = <FollowingPage {...pageProps} />;
   } else if (pathname === '/profile') {
     page = <ProfilePage {...pageProps} />;
   } else if (pathname.startsWith('/users/')) {
@@ -285,6 +288,7 @@ function AppShell({ children, profile, session, onLogout, onNotify }) {
         <nav className="side-nav" aria-label="Main navigation">
           <Link to="/home" className={window.location.pathname === '/home' ? 'nav-item active' : 'nav-item'}><Icon name="home" />Home</Link>
           <Link to="/search" className={window.location.pathname === '/search' ? 'nav-item active' : 'nav-item'}><Icon name="search" />Search songs</Link>
+          <Link to="/following" className={window.location.pathname === '/following' ? 'nav-item active' : 'nav-item'}><Icon name="users" />Following</Link>
           <Link to="/profile" className={window.location.pathname === '/profile' ? 'nav-item active' : 'nav-item'}><Icon name="user" />Profile</Link>
         </nav>
         <div className="sidebar-create">
@@ -343,6 +347,7 @@ function AppShell({ children, profile, session, onLogout, onNotify }) {
       <nav className="mobile-nav" aria-label="Mobile navigation">
         <Link to="/home" className={window.location.pathname === '/home' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="home" size={21} /><span>Home</span></Link>
         <Link to="/search" className={window.location.pathname === '/search' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="search" size={21} /><span>Search</span></Link>
+        <Link to="/following" className={window.location.pathname === '/following' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="users" size={21} /><span>Following</span></Link>
         <Link to="/create" className="mobile-create" aria-label="Share a song"><Icon name="plus" size={23} /></Link>
         <Link to={session ? '/profile' : '/login'} className="mobile-nav-item"><Icon name="user" size={21} /><span>Profile</span></Link>
       </nav>
@@ -827,6 +832,35 @@ function SongDetailPage({ id, config, session, notify }) {
   );
 }
 
+function FollowingPage({ config, session }) {
+  const [profiles, setProfiles] = useState([]);
+  const [state, setState] = useState('loading');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!session) { setState('signed-out'); return; }
+    if (!config?.supabaseConfigured) { setState('preview'); return; }
+    let active = true;
+    api('/api/following', { session })
+      .then((data) => { if (active) { setProfiles(data.profiles); setState('ready'); } })
+      .catch((requestError) => { if (active) { setError(requestError.message); setState('error'); } });
+    return () => { active = false; };
+  }, [config, session]);
+
+  if (state === 'loading') return <div className="skeleton-card" aria-label="Loading followed listeners" />;
+  if (state === 'signed-out') return <div className="empty-state"><div className="empty-icon"><Icon name="users" /></div><h3>Build your music circle</h3><p>Log in to see recommendations from the listeners you follow.</p><Link to="/login" className="button button-primary">Log in</Link></div>;
+  if (state === 'preview') return <><ConfigNotice config={config} /><div className="empty-state"><h3>Connect to follow listeners</h3><p>Your following list will appear when the community database is connected.</p></div></>;
+  if (state === 'error') return <div className="inline-error" role="alert"><strong>Couldn’t load your following list.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>;
+  return (
+    <>
+      <SectionHeading eyebrow="YOUR MUSIC CIRCLE" title="Following" description="Listeners whose song recommendations you want to keep up with." />
+      {profiles.length === 0
+        ? <div className="empty-state"><div className="empty-icon"><Icon name="users" /></div><h3>Your music circle is still growing.</h3><p>Visit a listener’s public profile and follow them to see them here.</p><Link to="/home" className="button button-primary">Explore recommendations</Link></div>
+        : <div className="followed-list">{profiles.map((person) => <Link className="followed-person" to={`/users/${encodeURIComponent(person.username)}`} key={person.id}><Avatar profile={person} /><span><strong>@{person.username}</strong><small>{person.bio || 'Music lover'}</small></span><Icon name="arrow" size={17} /></Link>)}</div>}
+    </>
+  );
+}
+
 function ProfilePage({ config, session, profile, onProfileChange, notify }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({ username: profile?.username || '', bio: profile?.bio || '', avatarUrl: profile?.avatar_url || '' });
@@ -878,10 +912,12 @@ function ProfilePage({ config, session, profile, onProfileChange, notify }) {
   );
 }
 
-function PublicProfilePage({ username, config }) {
+function PublicProfilePage({ username, config, session, profile, notify }) {
   const [data, setData] = useState(null);
   const [state, setState] = useState('loading');
   const [error, setError] = useState('');
+  const [following, setFollowing] = useState(false);
+  const [followLoading, setFollowLoading] = useState(true);
   useEffect(() => {
     if (!config?.supabaseConfigured) { setState('preview'); return; }
     let active = true;
@@ -891,12 +927,43 @@ function PublicProfilePage({ username, config }) {
     return () => { active = false; };
   }, [username, config]);
   const sample = previewPosts.find((post) => post.author.username.toLowerCase() === username.toLowerCase());
+  const isOwnProfile = Boolean(profile?.username && profile.username.toLowerCase() === username.toLowerCase());
+
+  useEffect(() => {
+    if (!session || isOwnProfile || !config?.supabaseConfigured) {
+      setFollowing(false);
+      setFollowLoading(false);
+      return;
+    }
+    let active = true;
+    setFollowLoading(true);
+    api(`/api/follows/${encodeURIComponent(username)}`, { session })
+      .then((response) => { if (active) { setFollowing(response.following); setFollowLoading(false); } })
+      .catch((requestError) => { if (active) { setFollowLoading(false); notify(requestError.message); } });
+    return () => { active = false; };
+  }, [username, session, isOwnProfile, config, notify]);
+
+  async function toggleFollow() {
+    if (!session) { navigate('/login'); return; }
+    const nextFollowing = !following;
+    setFollowing(nextFollowing);
+    setFollowLoading(true);
+    try {
+      await api(`/api/follows/${encodeURIComponent(username)}`, { method: nextFollowing ? 'POST' : 'DELETE', session });
+    } catch (requestError) {
+      setFollowing(!nextFollowing);
+      notify(requestError.message);
+    } finally {
+      setFollowLoading(false);
+    }
+  }
+
   if (state === 'preview' && sample) {
     return <><ConfigNotice config={config} /><SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${sample.author.username}`} description="A music lover sharing songs with the community." /> <RecommendationCard post={{ ...sample, preview: true }} /></>;
   }
   if (state === 'loading') return <div className="skeleton-card" />;
   if (state === 'error' || state === 'preview') return <div className="empty-state"><h3>{state === 'error' ? 'Profile not available' : 'Connect to meet this listener'}</h3><p>{error || 'Public profiles will appear when the community database is connected.'}</p><Link to="/home" className="text-link">Back to community</Link></div>;
-  return <><SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${data.profile.username}`} description={data.profile.bio || 'A music lover sharing songs with the community.'} /><section className="profile-header-card"><Avatar profile={data.profile} size="large" /><div className="profile-header-copy"><h2>@{data.profile.username}</h2><p>{data.profile.bio}</p></div></section><h2 className="profile-posts-heading">Song recommendations</h2>{data.recommendations.length ? data.recommendations.map((post) => <RecommendationCard key={post.id} post={post} readOnly />) : <div className="empty-state compact"><h3>No recommendations yet</h3></div>}</>;
+  return <><SectionHeading eyebrow="COMMUNITY MEMBER" title={`@${data.profile.username}`} description={data.profile.bio || 'A music lover sharing songs with the community.'} action={!isOwnProfile && (session ? <button className={`button ${following ? 'button-secondary' : 'button-primary'} button-small`} type="button" onClick={toggleFollow} disabled={followLoading}>{followLoading ? 'Please wait…' : following ? 'Following' : 'Follow'}</button> : <Link to="/login" className="button button-secondary button-small">Log in to follow</Link>)} /><section className="profile-header-card"><Avatar profile={data.profile} size="large" /><div className="profile-header-copy"><h2>@{data.profile.username}</h2><p>{data.profile.bio}</p></div></section><h2 className="profile-posts-heading">Song recommendations</h2>{data.recommendations.length ? data.recommendations.map((post) => <RecommendationCard key={post.id} post={post} readOnly />) : <div className="empty-state compact"><h3>No recommendations yet</h3></div>}</>;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

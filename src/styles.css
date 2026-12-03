@@ -290,6 +290,13 @@ img { display: block; max-width: 100%; }
 .edit-form-heading h3 { margin: 0; font: 700 14px 'Manrope',sans-serif; }
 .profile-posts-heading { margin: 25px 0 13px; }
 .profile-posts-heading h2 { margin: 0; font: 700 16px 'Manrope',sans-serif; }
+.followed-list { display: grid; gap: 9px; }
+.followed-person { display: flex; min-width: 0; align-items: center; gap: 12px; padding: 12px; border: 1px solid rgba(255,255,255,.07); border-radius: 13px; background: rgba(29,32,38,.85); }
+.followed-person:hover { border-color: rgba(167,139,250,.28); background: rgba(35,36,45,.92); }
+.followed-person > span { display: grid; min-width: 0; flex: 1; gap: 4px; }
+.followed-person strong { overflow: hidden; color: #e7e4ed; font-size: 12px; text-overflow: ellipsis; }
+.followed-person small { overflow: hidden; color: #92939d; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.followed-person > svg { color: #a99bd0; }
 
 .form-error { margin: 0; padding: 10px 11px; color: #ffc3c3; border: 1px solid rgba(248,113,113,.18); border-radius: 9px; background: rgba(248,113,113,.07); font-size: 10px; line-height: 1.5; }
 .form-success { padding: 10px 11px; color: #a9f3d0; border: 1px solid rgba(100,212,170,.2); border-radius: 9px; background: rgba(100,212,170,.07); font-size: 10px; line-height: 1.5; }

@@ -37,4 +37,4 @@ Only the Supabase anon/publishable key belongs in application configuration. Nev
 - A community feed, likes, and comments.
 - Responsive desktop, tablet, and mobile layouts.
 
-Following, saved-song libraries, and user search are intentionally deferred beyond the Must-have launch gate.
+User following is the first Should-have feature. Saved-song libraries and username search remain deferred until the remaining Must-have functionality has been verified in production.
