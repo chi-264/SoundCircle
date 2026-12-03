@@ -140,29 +140,13 @@ function Icon({ name, size = 20 }) {
   );
 }
 
-function OAuthLogo({ provider }) {
-  if (provider === 'google') {
-    return (
-      <svg className="oauth-logo" aria-hidden="true" viewBox="0 0 24 24">
-        <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.01h3.88c2.27-2.09 3.54-5.17 3.54-8.88Z" />
-        <path fill="#34A853" d="M12 24c3.24 0 5.96-1.08 7.95-2.93l-3.88-3.01c-1.08.72-2.46 1.15-4.07 1.15-3.13 0-5.79-2.11-6.74-4.95H1.25v3.1A12 12 0 0 0 12 24Z" />
-        <path fill="#FBBC05" d="M5.26 14.26a7.21 7.21 0 0 1 0-4.52v-3.1H1.25a12 12 0 0 0 0 10.72l4.01-3.1Z" />
-        <path fill="#EA4335" d="M12 4.77c1.77 0 3.35.61 4.6 1.8l3.45-3.45C17.95 1.13 15.23 0 12 0A12 12 0 0 0 1.25 6.64l4.01 3.1C6.21 6.88 8.87 4.77 12 4.77Z" />
-      </svg>
-    );
-  }
-  if (provider === 'facebook') {
-    return (
-      <svg className="oauth-logo" aria-hidden="true" viewBox="0 0 24 24">
-        <circle cx="12" cy="12" r="12" fill="#1877F2" />
-        <path fill="#fff" d="M13.55 21v-8.2h2.76l.41-3.2h-3.17V7.56c0-.93.26-1.57 1.59-1.57h1.7V3.13c-.3-.04-1.34-.13-2.55-.13-2.52 0-4.25 1.49-4.25 4.23V9.6H7.2v3.2h2.84V21h3.51Z" />
-      </svg>
-    );
-  }
+function GoogleOAuthLogo() {
   return (
     <svg className="oauth-logo" aria-hidden="true" viewBox="0 0 24 24">
-      <circle cx="12" cy="12" r="12" fill="#1DB954" />
-      <path d="M5 8.8c4.7-1.4 10.3-.9 14.3 1.6M6.1 12.1c4-1.1 8.4-.7 11.6 1.2m-10.4 2.2c3.2-.8 6.4-.5 8.9.9" fill="none" stroke="#111" strokeLinecap="round" strokeWidth="1.7" />
+      <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.01h3.88c2.27-2.09 3.54-5.17 3.54-8.88Z" />
+      <path fill="#34A853" d="M12 24c3.24 0 5.96-1.08 7.95-2.93l-3.88-3.01c-1.08.72-2.46 1.15-4.07 1.15-3.13 0-5.79-2.11-6.74-4.95H1.25v3.1A12 12 0 0 0 12 24Z" />
+      <path fill="#FBBC05" d="M5.26 14.26a7.21 7.21 0 0 1 0-4.52v-3.1H1.25a12 12 0 0 0 0 10.72l4.01-3.1Z" />
+      <path fill="#EA4335" d="M12 4.77c1.77 0 3.35.61 4.6 1.8l3.45-3.45C17.95 1.13 15.23 0 12 0A12 12 0 0 0 1.25 6.64l4.01 3.1C6.21 6.88 8.87 4.77 12 4.77Z" />
     </svg>
   );
 }
@@ -515,6 +499,26 @@ function CommunityPage({ config, session, notify }) {
     }
   }
 
+  async function toggleLike(post) {
+    if (!session) {
+      notify('Sign in to like a recommendation.');
+      navigate('/login');
+      return;
+    }
+    const liked = !post.liked;
+    setPosts((current) => current.map((item) => item.id === post.id
+      ? { ...item, liked, likesCount: Math.max(0, item.likesCount + (liked ? 1 : -1)) }
+      : item));
+    try {
+      await api(`/api/recommendations/${post.id}/like`, { method: liked ? 'POST' : 'DELETE', session });
+    } catch (requestError) {
+      setPosts((current) => current.map((item) => item.id === post.id
+        ? { ...item, liked: !liked, likesCount: Math.max(0, item.likesCount + (liked ? -1 : 1)) }
+        : item));
+      notify(requestError.message);
+    }
+  }
+
   return (
     <>
       <ConfigNotice config={config} />
@@ -535,7 +539,7 @@ function CommunityPage({ config, session, notify }) {
       {state === 'loading' && <div className="loading-stack" aria-label="Loading recommendations"><div className="skeleton-card" /><div className="skeleton-card" /></div>}
       {state === 'error' && <div className="inline-error" role="alert"><strong>Couldn’t load the community feed.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>}
       {(state === 'preview' || state === 'ready') && posts.length === 0 && <div className="empty-state"><div className="empty-icon"><Icon name="music" size={28} /></div><h3>Your community starts here.</h3><p>Be the first to share a song and tell everyone why it matters to you.</p><Link to="/create" className="button button-primary">Recommend a song</Link></div>}
-      {(state === 'preview' || state === 'ready') && posts.map((post) => <RecommendationCard key={post.id} post={post} onSave={() => toggleSave(post)} />)}
+      {(state === 'preview' || state === 'ready') && posts.map((post) => <RecommendationCard key={post.id} post={post} onLike={() => toggleLike(post)} onSave={() => toggleSave(post)} />)}
       {state === 'preview' && <p className="preview-caption">Sample recommendations · Preview content</p>}
     </>
   );
@@ -551,7 +555,7 @@ function songListeningLinks(song) {
   ];
 }
 
-function RecommendationCard({ post, onSave }) {
+function RecommendationCard({ post, onLike, onSave }) {
   const [saving, setSaving] = useState(false);
   const song = post.song || {};
   const author = post.author || {};
@@ -590,6 +594,14 @@ function RecommendationCard({ post, onSave }) {
         </div>
       </Link>
       <div className="recommendation-actions">
+        {onLike && <>
+          <button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={onLike} disabled={post.preview} aria-label={`${post.liked ? 'Unlike' : 'Like'} ${song.title || 'song recommendation'}`} aria-pressed={Boolean(post.liked)}>
+            <Icon name="heart" size={18} /><span>{post.likesCount ?? 0}</span>
+          </button>
+          <Link to={`/song/${post.id}#comments`} className="action-button" aria-label={`${post.commentsCount ?? 0} comments on ${song.title || 'song recommendation'}`}>
+            <Icon name="message" size={18} /><span>{post.commentsCount ?? 0}</span>
+          </Link>
+        </>}
         {onSave && <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={saveRecommendation} disabled={saving || post.preview} aria-label={`${post.saved ? 'Remove' : 'Save'} ${song.title || 'song recommendation'} ${post.saved ? 'from' : 'to'} saved songs`} aria-pressed={Boolean(post.saved)}>
           <Icon name="bookmark" size={18} /><span>{saving ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save'}</span>
         </button>}
@@ -644,14 +656,14 @@ function AuthPage({ mode, config, onSignedIn, supabaseClient }) {
     }
   }
 
-  async function signInWithProvider(provider) {
-    setProviderBusy(provider);
+  async function signInWithGoogle() {
+    setProviderBusy('google');
     setError('');
     setMessage('');
     try {
       if (!supabaseClient) throw new Error('Social sign-in is unavailable. Check your Supabase configuration.');
       const { error: oauthError } = await supabaseClient.auth.signInWithOAuth({
-        provider,
+        provider: 'google',
         options: { redirectTo: `${window.location.origin}/auth/callback` },
       });
       if (oauthError) throw oauthError;
@@ -684,12 +696,10 @@ function AuthPage({ mode, config, onSignedIn, supabaseClient }) {
           <button type="submit" className="button button-primary button-wide" disabled={busy}>{busy ? 'Please wait…' : isSignup ? 'Create account' : 'Log in'} <Icon name="arrow" size={17} /></button>
           <div className="auth-divider"><span>or continue with</span></div>
           <div className="oauth-options" aria-label="Sign in with a provider">
-            {[['google', 'Google'], ['facebook', 'Facebook'], ['spotify', 'Spotify']].map(([provider, label]) => (
-              <button key={provider} type="button" className="oauth-button" aria-label={`Continue with ${label}`} onClick={() => signInWithProvider(provider)} disabled={!supabaseClient || busy || Boolean(providerBusy)}>
-                <OAuthLogo provider={provider} />
-                <span>{providerBusy === provider ? 'Connecting…' : label}</span>
-              </button>
-            ))}
+            <button type="button" className="oauth-button" aria-label="Continue with Google" onClick={signInWithGoogle} disabled={!supabaseClient || busy || Boolean(providerBusy)}>
+              <GoogleOAuthLogo />
+              <span>{providerBusy === 'google' ? 'Connecting…' : 'Continue with Google'}</span>
+            </button>
           </div>
           <p className="auth-switch">{isSignup ? 'Already have an account?' : 'New to SoundCircle?'} <Link to={isSignup ? '/login' : '/signup'}>{isSignup ? 'Log in' : 'Create an account'}</Link></p>
           <p className="auth-terms">By continuing, you agree to keep recommendations kind, personal, and about music—not audio uploads.</p>

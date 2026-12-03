@@ -350,7 +350,7 @@ img { display: block; max-width: 100%; }
 .auth-card { display: grid; gap: 15px; padding: 26px; border: 1px solid rgba(255,255,255,.085); border-radius: 20px; background: linear-gradient(145deg,rgba(30,32,39,.98),rgba(24,26,31,.98)); box-shadow: 0 25px 65px rgba(0,0,0,.22); }
 .auth-card h2 { margin: -4px 0 -11px; font: 800 25px 'Manrope',sans-serif; letter-spacing: -.8px; }
 .auth-card > .muted { margin: 0 0 1px; font-size: 11px; }
-.oauth-options { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 7px; }
+.oauth-options { display: grid; grid-template-columns: minmax(0,1fr); gap: 7px; }
 .oauth-button { display: flex; min-height: 42px; align-items: center; justify-content: center; gap: 7px; padding: 0 6px; color: #e4e0ea; border: 1px solid #393943; border-radius: 9px; background: #202127; cursor: pointer; font-size: 10px; font-weight: 600; white-space: nowrap; }
 .oauth-logo { width: 19px; height: 19px; flex: 0 0 auto; }
 .oauth-button:hover:not(:disabled) { color: #fff; border-color: rgba(167,139,250,.42); background: #292631; }

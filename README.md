@@ -30,7 +30,7 @@ Only the Supabase anon/publishable key belongs in application configuration. Nev
 
 ## OAuth setup
 
-Google, Facebook, and Spotify sign-in use Supabase Auth. Enable each provider in the Supabase dashboard and add its client ID and secret there; do not put OAuth secrets in this app's `.env` or share them in chat. Register Supabase's provider callback URL (`https://<project-ref>.supabase.co/auth/v1/callback`) with each provider, then allow the app callback in Supabase Auth URL Configuration:
+Google sign-in uses Supabase Auth. Enable Google in the Supabase dashboard and add its client ID and secret there; do not put OAuth secrets in this app's `.env` or share them in chat. Register Supabase's provider callback URL (`https://<project-ref>.supabase.co/auth/v1/callback`) with your Google OAuth client, then allow the app callback in Supabase Auth URL Configuration:
 
 - Local: `http://localhost:3000/auth/callback`
 - Production: `https://<your-app-domain>/auth/callback`
@@ -42,7 +42,7 @@ Apple/iTunes is not configured as an OAuth provider. Song detail pages instead l
 ## MVP included
 
 - Sign up, log in, and log out through Supabase Auth.
-- Sign in with Google, Facebook, or Spotify when those providers are enabled in Supabase Auth.
+- Sign in with Google when enabled in Supabase Auth.
 - A username, profile picture URL, and short bio.
 - Search by song title, artist, or album, returning song results only.
 - Publish one song with a personal explanation.
