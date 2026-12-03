@@ -9,7 +9,7 @@ npm install
 cp .env.example .env
 ```
 
-Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`, then apply the SQL files in `supabase/migrations/` to your Supabase project in filename order using its SQL Editor or migration tooling. If `202612030001_mvp.sql` is already applied, apply all newer migrations, including `202612030006_music_taste.sql`, `202612030007_personal_library_collections.sql`, and `202612030008_social_threads_notifications.sql`.
+Set `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `.env`, then apply the SQL files in `supabase/migrations/` to your Supabase project in filename order using its SQL Editor or migration tooling. If `202612030001_mvp.sql` is already applied, apply all newer migrations, including `202612030006_music_taste.sql`, `202612030007_personal_library_collections.sql`, `202612030008_social_threads_notifications.sql`, and `202612030009_merge_saved_and_want_to_listen.sql`.
 
 Start the app:
 
@@ -62,7 +62,7 @@ The Discover page adds genre filtering with Latest, Trending, and Underrated fee
 
 ## Personal music library and collections
 
-The Music Library keeps Saved Music, Want to Listen, and My Favorites as separate song statuses. Users can create private or public collections, rename or delete them, add songs from their library, and remove items. Public collections can be shared by link and appear on profiles; favorite songs are also displayed on profiles. Apply `202612030007_personal_library_collections.sql` after the earlier migrations to enable these features. It copies existing saved recommendations into the new Saved Music library.
+The Music Library has two distinct song statuses: Saved for Later (a private shelf for songs users may want to revisit) and My Favorites (a personal preference shown on profiles). A song may have both statuses. Users can create private or public collections, rename or delete them, add songs from their library, and remove items. Public collections can be shared by link and appear on profiles. Apply `202612030007_personal_library_collections.sql` to create the library, then `202612030009_merge_saved_and_want_to_listen.sql` to merge the former Want to Listen status into Saved for Later. The merge preserves the earliest save date and existing saved recommendations.
 
 ## Replies, sharing, and notifications
 

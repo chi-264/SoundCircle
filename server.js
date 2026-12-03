@@ -9,7 +9,7 @@ import { MAX_FAVORITE_GENRES, MUSIC_GENRES } from './music-genres.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const musicBrainzUserAgent = 'SoundCircle/0.1.0 (https://github.com/chi-264/SoundCircle)';
-const libraryStatuses = new Set(['saved', 'want_to_listen', 'favorite']);
+const libraryStatuses = new Set(['saved', 'favorite']);
 const collectionVisibilities = new Set(['private', 'public']);
 
 export class HttpError extends Error {

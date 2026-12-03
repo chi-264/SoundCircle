@@ -417,13 +417,13 @@ test('For You feed ranks liked artists and followed listeners with pagination an
   }
 });
 
-test('music library keeps statuses separate and saves recommendations by song', async () => {
+test('music library separates saved songs from favorites and saves recommendations by song', async () => {
   const songId = '00000000-0000-4000-8000-000000000101';
   const recommendationId = '00000000-0000-4000-8000-000000000102';
   const libraryRow = {
     id: '00000000-0000-4000-8000-000000000103',
     song_id: songId,
-    status: 'want_to_listen',
+    status: 'saved',
     created_at: '2026-12-03T12:00:00Z',
     songs: { id: songId, title: 'Library Song', artist: 'Library Artist' },
   };
@@ -454,12 +454,15 @@ test('music library keeps statuses separate and saves recommendations by song', 
 
   try {
     const headers = { authorization: 'Bearer valid-token' };
-    const listResponse = await fetch(`${server.baseUrl}/api/library?status=want_to_listen&limit=1`, { headers });
+    const listResponse = await fetch(`${server.baseUrl}/api/library?status=saved&limit=1`, { headers });
     assert.equal(listResponse.status, 200);
     const list = await listResponse.json();
     assert.equal(list.items.length, 1);
     assert.equal(list.items[0].song.title, 'Library Song');
     assert.equal(list.hasMore, true);
+
+    const removedStatus = await fetch(`${server.baseUrl}/api/library?status=want_to_listen`, { headers });
+    assert.equal(removedStatus.status, 400);
 
     const addResponse = await fetch(`${server.baseUrl}/api/library`, {
       method: 'POST',

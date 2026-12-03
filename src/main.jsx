@@ -1144,8 +1144,8 @@ function RecommendationCard({ post, onLike, onSave }) {
             <Icon name="message" size={18} /><span>{post.commentsCount ?? 0}</span>
           </Link>
         </>}
-        {onSave && <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={saveRecommendation} disabled={saving || post.preview} aria-label={`${post.saved ? 'Remove' : 'Save'} ${song.title || 'song recommendation'} ${post.saved ? 'from' : 'to'} saved songs`} aria-pressed={Boolean(post.saved)}>
-          <Icon name="bookmark" size={18} /><span>{saving ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save'}</span>
+        {onSave && <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={saveRecommendation} disabled={saving || post.preview} aria-label={post.saved ? `Remove ${song.title || 'song recommendation'} from saved songs` : `Save ${song.title || 'song recommendation'} for later`} aria-pressed={Boolean(post.saved)}>
+          <Icon name="bookmark" size={18} /><span>{saving ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved for later' : 'Save for later'}</span>
         </button>}
         {!post.preview && <button type="button" className="action-button" onClick={shareRecommendation}><Icon name="share" size={17} /><span>Share</span></button>}
         <span className="action-spacer" />
@@ -1779,9 +1779,8 @@ function SongDetailPage({ id, config, session, profile, notify }) {
         <div className="detail-actions">
           <button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={toggleLike} disabled={post.preview}><Icon name="heart" /><span>{post.likesCount} likes</span></button>
           <Link to="#comments" className="action-button"><Icon name="message" /><span>{post.commentsCount} comments</span></Link>
-          <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={toggleSave} disabled={post.preview || saveBusy} aria-pressed={Boolean(post.saved)}><Icon name="bookmark" /><span>{saveBusy ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved' : 'Save song'}</span></button>
+          <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={toggleSave} disabled={post.preview || saveBusy} aria-pressed={Boolean(post.saved)}><Icon name="bookmark" /><span>{saveBusy ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved for later' : 'Save for later'}</span></button>
           <button type="button" className="action-button" onClick={shareRecommendation}><Icon name="share" /><span>Share</span></button>
-          <button type="button" className={`action-button ${libraryItems.some((item) => item.status === 'want_to_listen') ? 'saved' : ''}`} onClick={() => toggleLibraryStatus('want_to_listen')} disabled={post.preview || libraryBusy !== ''} aria-pressed={libraryItems.some((item) => item.status === 'want_to_listen')}>{libraryBusy === 'want_to_listen' ? 'Updating…' : libraryItems.some((item) => item.status === 'want_to_listen') ? 'Want to Listen ✓' : 'Want to Listen'}</button>
           <button type="button" className={`action-button ${libraryItems.some((item) => item.status === 'favorite') ? 'liked' : ''}`} onClick={() => toggleLibraryStatus('favorite')} disabled={post.preview || libraryBusy !== ''} aria-pressed={libraryItems.some((item) => item.status === 'favorite')}>{libraryBusy === 'favorite' ? 'Updating…' : libraryItems.some((item) => item.status === 'favorite') ? 'Favorite ✓' : 'Add to Favorites'}</button>
           {isOwner && !editingPost && (
             <div className="owner-actions">
@@ -1975,14 +1974,14 @@ function SavedPage({ config, session, notify }) {
   }
 
   if (state === 'loading') return <div className="loading-stack" aria-label="Loading saved songs"><div className="skeleton-card" /></div>;
-  if (state === 'signed-out') return <div className="empty-state"><div className="empty-icon"><Icon name="bookmark" /></div><h3>Your music library, all in one place.</h3><p>Log in to save music, build your listening queue, and create collections.</p><Link to="/login" className="button button-primary">Log in</Link></div>;
-  if (state === 'preview') return <><ConfigNotice config={config} /><div className="empty-state"><h3>Connect to build your library</h3><p>Your saved music, listening queue, favorites, and collections appear here when the community database is connected.</p></div></>;
+  if (state === 'signed-out') return <div className="empty-state"><div className="empty-icon"><Icon name="bookmark" /></div><h3>Your music library, all in one place.</h3><p>Log in to save songs for later, mark favorites, and create collections.</p><Link to="/login" className="button button-primary">Log in</Link></div>;
+  if (state === 'preview') return <><ConfigNotice config={config} /><div className="empty-state"><h3>Connect to build your library</h3><p>Your saved songs, favorites, and collections appear here when the community database is connected.</p></div></>;
   if (state === 'error') return <div className="inline-error" role="alert"><strong>Couldn’t load your music library.</strong><span>{error}</span><button className="button button-secondary" onClick={() => window.location.reload()}>Try again</button></div>;
   return (
     <>
-      <SectionHeading eyebrow="YOUR LISTENING SHELF" title="Music library" description="Keep songs you love, track what you want to hear, and organize discoveries into collections." />
+      <SectionHeading eyebrow="YOUR LISTENING SHELF" title="Music library" description="Save songs to revisit, mark personal favorites, and organize discoveries into collections." />
       <div className="search-tabs library-tabs" role="group" aria-label="Music library sections">
-        {[['saved', 'Saved Music'], ['want_to_listen', 'Want to Listen'], ['favorite', 'My Favorites'], ['collections', 'Collections']].map(([value, label]) => (
+        {[['saved', 'Saved for Later'], ['favorite', 'My Favorites'], ['collections', 'Collections']].map(([value, label]) => (
           <button key={value} type="button" className={`search-tab${section === value ? ' active' : ''}`} aria-pressed={section === value} onClick={() => setSection(value)}>{label}</button>
         ))}
       </div>
@@ -2002,7 +2001,7 @@ function SavedPage({ config, session, notify }) {
       ) : (
         <>
           {items.length === 0
-            ? <div className="empty-state"><div className="empty-icon"><Icon name={section === 'favorite' ? 'heart' : 'bookmark'} /></div><h3>{section === 'saved' ? 'Your saved shelf is empty.' : section === 'favorite' ? 'No favorites yet.' : 'Your listening queue is clear.'}</h3><p>{section === 'saved' ? 'Save a recommendation to keep its song here.' : section === 'favorite' ? 'Mark songs as favorites from their story pages.' : 'Add songs you plan to explore later.'}</p><Link to="/discover" className="button button-primary">Explore recommendations</Link></div>
+            ? <div className="empty-state"><div className="empty-icon"><Icon name={section === 'favorite' ? 'heart' : 'bookmark'} /></div><h3>{section === 'saved' ? 'Your saved shelf is empty.' : 'No favorites yet.'}</h3><p>{section === 'saved' ? 'Save songs you want to revisit and they will appear here.' : 'Mark songs as favorites from their story pages.'}</p><Link to="/discover" className="button button-primary">Explore recommendations</Link></div>
             : <div className="library-song-list">{items.map((item) => <LibrarySongCard key={item.id} item={item} collections={collections} onRemove={removeLibraryItem} onAddToCollection={addToCollection} />)}</div>}
           {hasMore && <div className="load-more-wrap"><button type="button" className="button button-secondary" onClick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more'}</button></div>}
         </>
@@ -2014,7 +2013,7 @@ function SavedPage({ config, session, notify }) {
 function LibrarySongCard({ item, collections, onRemove, onAddToCollection, removable = true, statusLabel: customStatusLabel = '' }) {
   const song = item.song || {};
   const links = songListeningLinks(song);
-  const statusLabel = customStatusLabel || { saved: 'Saved Music', want_to_listen: 'Want to Listen', favorite: 'My Favorites' }[item.status];
+  const statusLabel = customStatusLabel || { saved: 'Saved for Later', favorite: 'My Favorites' }[item.status];
   return (
     <article className="library-song-card">
       <Artwork className="library-song-artwork" src={song.artwork_url} alt={`${song.title || 'Song'} cover artwork`} />
