@@ -574,6 +574,7 @@ function AppShell({ children, profile, session, onLogout }) {
         <Link to="/search" className={window.location.pathname === '/search' || window.location.pathname === '/people' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="search" size={21} /><span>Search</span></Link>
         <Link to="/create" className="mobile-create" aria-label="Share a song"><Icon name="plus" size={23} /></Link>
         <Link to="/following" className={window.location.pathname === '/following' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="users" size={21} /><span>Following</span></Link>
+        <Link to="/saved" className={window.location.pathname === '/saved' ? 'mobile-nav-item mobile-saved-item active' : 'mobile-nav-item mobile-saved-item'} aria-label="Music library"><Icon name="bookmark" size={21} /><span>Library</span></Link>
         <Link to={session ? '/profile' : '/login'} className={window.location.pathname === '/profile' ? 'mobile-nav-item active' : 'mobile-nav-item'}><Icon name="user" size={21} /><span>Profile</span></Link>
       </nav>
     </div>
@@ -1145,8 +1146,8 @@ function RecommendationCard({ post, onLike, onSave }) {
             <Icon name="message" size={18} /><span>{post.commentsCount ?? 0}</span>
           </Link>
         </>}
-        {onSave && <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={saveRecommendation} disabled={saving || post.preview} aria-label={post.saved ? `Remove ${song.title || 'song recommendation'} from saved songs` : `Save ${song.title || 'song recommendation'} for later`} aria-pressed={Boolean(post.saved)}>
-          <Icon name="bookmark" size={18} /><span>{saving ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved for later' : 'Save for later'}</span>
+        {onSave && <button type="button" className={`action-button save-action-button ${post.saved ? 'saved' : ''}`} onClick={saveRecommendation} disabled={saving || post.preview} aria-label={post.saved ? `Remove ${song.title || 'song recommendation'} from saved songs` : `Save ${song.title || 'song recommendation'} for later`} aria-pressed={Boolean(post.saved)} title={post.saved ? 'Saved for later' : 'Save for later'}>
+          <Icon name="bookmark" size={18} />
         </button>}
         {!post.preview && <button type="button" className="action-button" onClick={shareRecommendation}><Icon name="share" size={17} /><span>Share</span></button>}
         <span className="action-spacer" />
@@ -1780,7 +1781,7 @@ function SongDetailPage({ id, config, session, profile, notify }) {
         <div className="detail-actions">
           <button type="button" className={`action-button ${post.liked ? 'liked' : ''}`} onClick={toggleLike} disabled={post.preview}><Icon name="heart" /><span>{post.likesCount} likes</span></button>
           <Link to="#comments" className="action-button"><Icon name="message" /><span>{post.commentsCount} comments</span></Link>
-          <button type="button" className={`action-button ${post.saved ? 'saved' : ''}`} onClick={toggleSave} disabled={post.preview || saveBusy} aria-pressed={Boolean(post.saved)}><Icon name="bookmark" /><span>{saveBusy ? post.saved ? 'Removing…' : 'Saving…' : post.saved ? 'Saved for later' : 'Save for later'}</span></button>
+          <button type="button" className={`action-button save-action-button ${post.saved ? 'saved' : ''}`} onClick={toggleSave} disabled={post.preview || saveBusy} aria-label={post.saved ? 'Remove from saved songs' : 'Save for later'} aria-pressed={Boolean(post.saved)} title={post.saved ? 'Saved for later' : 'Save for later'}><Icon name="bookmark" /></button>
           <button type="button" className="action-button" onClick={shareRecommendation}><Icon name="share" /><span>Share</span></button>
           <button type="button" className={`action-button ${libraryItems.some((item) => item.status === 'favorite') ? 'liked' : ''}`} onClick={() => toggleLibraryStatus('favorite')} disabled={post.preview || libraryBusy !== ''} aria-pressed={libraryItems.some((item) => item.status === 'favorite')}>{libraryBusy === 'favorite' ? 'Updating…' : libraryItems.some((item) => item.status === 'favorite') ? 'Favorite ✓' : 'Add to Favorites'}</button>
           {isOwner && !editingPost && (

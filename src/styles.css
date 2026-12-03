@@ -537,7 +537,7 @@ img { display: block; max-width: 100%; }
   .topbar-profile .avatar { width: 30px; height: 30px; }
   .topbar-login { flex: 0 0 auto; font-size: 10px; }
   .main-grid { width: 100%; padding: 18px 15px 100px; }
-  .mobile-nav { position: fixed; z-index: 30; right: 0; bottom: 0; left: 0; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); grid-template-rows: 1fr; height: calc(66px + env(safe-area-inset-bottom)); align-items: center; justify-items: center; padding: 4px 8px env(safe-area-inset-bottom); border-top: 1px solid rgba(255,255,255,.09); background: rgba(18,19,23,.95); backdrop-filter: blur(18px); }
+  .mobile-nav { position: fixed; z-index: 30; right: 0; bottom: 0; left: 0; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-template-rows: 1fr; height: calc(66px + env(safe-area-inset-bottom)); align-items: center; justify-items: center; padding: 4px 6px env(safe-area-inset-bottom); border-top: 1px solid rgba(255,255,255,.09); background: rgba(18,19,23,.95); backdrop-filter: blur(18px); }
   .mobile-nav > * { grid-row: 1; }
   .mobile-nav > :nth-child(1) { grid-column: 1; }
   .mobile-nav > :nth-child(2) { grid-column: 2; }
@@ -545,8 +545,11 @@ img { display: block; max-width: 100%; }
   .mobile-nav > :nth-child(4) { grid-column: 4; }
   .mobile-nav > :nth-child(5) { grid-column: 5; }
   .mobile-nav > :nth-child(6) { grid-column: 6; }
+  .mobile-nav > :nth-child(7) { grid-column: 7; }
   .mobile-nav-item { display: grid; min-width: 0; justify-items: center; gap: 3px; color: #777984; font-size: 8px; }
   .mobile-nav-item.active { color: #c4b5fd; }
+  .mobile-saved-item span { display: none; }
+  .save-action-button { gap: 0; padding: 0 7px; }
   .mobile-create { display: grid; width: 43px; height: 43px; place-items: center; color: white; border: 1px solid rgba(255,255,255,.19); border-radius: 15px; background: linear-gradient(145deg,#9b73f7,#7044d2); box-shadow: 0 5px 18px rgba(139,92,246,.32); }
   .section-heading { align-items: flex-start; flex-wrap: wrap; margin: 4px 0 18px; }
   .section-heading h1 { font-size: 26px; }
