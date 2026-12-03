@@ -1,11 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
   <defs>
-    <linearGradient id="soundcircle" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#b39aff" />
-      <stop offset="1" stop-color="#df79cf" />
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#a283f7" />
+      <stop offset="100%" stop-color="#764ed6" />
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="18" fill="#17131f" />
-  <circle cx="32" cy="32" r="22" fill="none" stroke="url(#soundcircle)" stroke-width="4" />
-  <path d="M37 18v21.5a7.5 7.5 0 1 1-4-6.65V24l14-3v14.5a7.5 7.5 0 1 1-4-6.65V18.85z" fill="#f8f5ff" />
+  
+  <rect x="2" y="2" width="60" height="60" rx="18" ry="18" fill="url(#bg-grad)" />
+  
+  <g fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+    
+    <circle cx="24" cy="43" r="5.5" />
+    
+    <circle cx="41" cy="40" r="5.5" />
+    
+    <path d="M 29.5 43 V 22.5 L 46.5 19.5 V 40" />
+  </g>
 </svg>
